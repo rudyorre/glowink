@@ -1,0 +1,25 @@
+# Install to ~/.config/systemd/user/glowink.service
+# Secrets & flags live in ~/.config/glowink/env (chmod 600).
+# Enable with:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now glowink
+#   loginctl enable-linger "$USER"
+
+[Unit]
+Description=glowink Obsidian-compatible vault server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/glowink/env
+ExecStart=%h/.local/bin/glowink serve
+WorkingDirectory=%h
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
