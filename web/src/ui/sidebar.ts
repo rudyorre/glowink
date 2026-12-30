@@ -128,6 +128,7 @@ export class Sidebar {
   private searchSeq = 0;
 
   private draggedItems: TreeSelectionItem[] = [];
+  private dragAutoExpanded = new Set<string>();
   private dirRowEls = new Map<string, HTMLElement>();
   private activeDropDir: string | null = null;
   private hoverExpandTimer: number | null = null;
@@ -842,9 +843,6 @@ export class Sidebar {
       e.stopPropagation();
       this.clearDragState();
       if (plan.length > 0) {
-        if (targetDir && targetDir !== this.rootDir) {
-          this.expandDir(targetDir);
-        }
         this.clearSelection();
         void this.cb.onMove(plan);
       }
@@ -907,8 +905,10 @@ export class Sidebar {
     this.hoverExpandTimer = window.setTimeout(() => {
       this.hoverExpandTimer = null;
       this.hoverExpandPath = "";
-      if (this.draggedItems.length > 0) {
-        this.expandDir(dirPath);
+      if (this.draggedItems.length > 0 && !this.expandedDirs.has(dirPath)) {
+        this.expandedDirs.add(dirPath);
+        this.dragAutoExpanded.add(dirPath);
+        this.renderTree();
       }
     }, AUTO_EXPAND_DELAY_MS);
   }
@@ -925,6 +925,13 @@ export class Sidebar {
     this.draggedItems = [];
     this.clearDropIndicator();
     this.clearHoverExpandTimer();
+    if (this.dragAutoExpanded.size > 0) {
+      for (const dir of this.dragAutoExpanded) {
+        this.expandedDirs.delete(dir);
+      }
+      this.dragAutoExpanded.clear();
+      this.renderTree();
+    }
     this.treeContainer.querySelectorAll(".tree-row.is-dragging").forEach((el) => {
       el.classList.remove("is-dragging");
     });

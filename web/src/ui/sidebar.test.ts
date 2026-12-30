@@ -151,7 +151,7 @@ describe("Sidebar drag-and-drop & multi-select", () => {
     document.body.innerHTML = "";
   });
 
-  it("moves a single root file into a folder and auto-expands the target folder", () => {
+  it("moves a single root file into a collapsed folder without leaving it open", () => {
     const onMove = vi.fn();
     const sidebar = new Sidebar(root, makeCallbacks({ onMove }));
     sidebar.setTree(tree);
@@ -172,7 +172,49 @@ describe("Sidebar drag-and-drop & multi-select", () => {
     expect(onMove).toHaveBeenCalledWith([
       { fromPath: "alpha.md", toPath: "Projects/alpha.md", isDir: false },
     ]);
-    expect(root.querySelector('.tree-row[data-path="Projects/plan.md"]')).not.toBeNull();
+    // Collapsed target folder stays closed after drop
+    expect(root.querySelector('.tree-row[data-path="Projects/plan.md"]')).toBeNull();
+  });
+
+  it("collapses hover-expanded folders after drop or drag cancel while keeping pre-opened folders open", () => {
+    vi.useFakeTimers();
+    try {
+      const onMove = vi.fn();
+      const sidebar = new Sidebar(root, makeCallbacks({ onMove }));
+      sidebar.setTree(tree);
+
+      const fileRow = root.querySelector<HTMLElement>('.tree-row[data-path="alpha.md"]')!;
+      const dirRow = root.querySelector<HTMLElement>('.tree-row[data-path="Projects"]')!;
+      const dt: Record<string, string> = {};
+
+      // Hover over collapsed Projects -> opens temporarily
+      fileRow.dispatchEvent(makeDragEvent("dragstart", dt));
+      dirRow.dispatchEvent(makeDragEvent("dragover", dt));
+      vi.advanceTimersByTime(600);
+      expect(root.querySelector('.tree-row[data-path="Projects/Sub"]')).not.toBeNull();
+
+      // Cancel drag (dragend) -> Projects snaps back closed
+      fileRow.dispatchEvent(makeDragEvent("dragend", dt));
+      expect(root.querySelector('.tree-row[data-path="Projects/Sub"]')).toBeNull();
+
+      // Hover again, then drop into Projects/Sub -> Projects snaps back closed after drop too
+      const fileRow2 = root.querySelector<HTMLElement>('.tree-row[data-path="alpha.md"]')!;
+      const dirRow2 = root.querySelector<HTMLElement>('.tree-row[data-path="Projects"]')!;
+      const dt2: Record<string, string> = {};
+      fileRow2.dispatchEvent(makeDragEvent("dragstart", dt2));
+      dirRow2.dispatchEvent(makeDragEvent("dragover", dt2));
+      vi.advanceTimersByTime(600);
+      const subRow = root.querySelector<HTMLElement>('.tree-row[data-path="Projects/Sub"]')!;
+      subRow.dispatchEvent(makeDragEvent("dragover", dt2));
+      subRow.dispatchEvent(makeDragEvent("drop", dt2));
+
+      expect(onMove).toHaveBeenCalledWith([
+        { fromPath: "alpha.md", toPath: "Projects/Sub/alpha.md", isDir: false },
+      ]);
+      expect(root.querySelector('.tree-row[data-path="Projects/Sub"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("moves a nested file to vault root when dropped onto the file-tree background", () => {
