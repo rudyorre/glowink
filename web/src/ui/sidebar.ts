@@ -11,6 +11,35 @@ import type {
 } from "../types";
 
 const EXPANDED_STORAGE_KEY = "glowink.expandedDirs";
+const DRAG_MIME = "application/x-glowink-path";
+const AUTO_EXPAND_DELAY_MS = 550;
+
+function parentDir(path: string): string {
+  const idx = path.lastIndexOf("/");
+  return idx > 0 ? path.slice(0, idx) : "";
+}
+
+/**
+ * Computes the destination vault path when moving `fromPath` into `targetDir`.
+ * Returns null if the move is a no-op (already in `targetDir`) or invalid (moving a folder into itself/descendant).
+ */
+export function computeMoveDestination(
+  fromPath: string,
+  isDir: boolean,
+  targetDir: string,
+): string | null {
+  const cleanFrom = fromPath.replace(/^\/+|\/+$/g, "");
+  if (!cleanFrom) return null;
+  const baseName = cleanFrom.split("/").pop();
+  if (!baseName) return null;
+  const cleanTarget = targetDir.replace(/^\/+|\/+$/g, "");
+  const toPath = cleanTarget ? `${cleanTarget}/${baseName}` : baseName;
+  if (toPath === cleanFrom) return null;
+  if (isDir && (cleanTarget === cleanFrom || cleanTarget.startsWith(`${cleanFrom}/`))) {
+    return null;
+  }
+  return toPath;
+}
 
 export interface SidebarCallbacks {
   onOpenHome: () => void;
@@ -20,6 +49,7 @@ export interface SidebarCallbacks {
   onNewNote: (folderPrefix?: string) => void;
   onNewFolder: (folderPrefix?: string) => void;
   onRename: (path: string, isDir: boolean) => void;
+  onMove: (fromPath: string, toPath: string, isDir: boolean) => Promise<void> | void;
   onDelete: (path: string, isDir: boolean) => void;
   onRefresh: () => void;
   onToggleTheme: () => void;
@@ -31,12 +61,19 @@ export interface SidebarCallbacks {
 export class Sidebar {
   private activeTab: SidebarTab = "files";
   private tree: TreeNode[] = [];
+  private rootDir = "";
   private activePath = "";
   private expandedDirs: Set<string>;
   private tags: TagCount[] = [];
   private activeTagFilter = "";
   private searchQuery = "";
   private searchSeq = 0;
+
+  private draggedItem: { path: string; isDir: boolean } | null = null;
+  private dirRowEls = new Map<string, HTMLElement>();
+  private activeDropDir: string | null = null;
+  private hoverExpandTimer: number | null = null;
+  private hoverExpandPath = "";
 
   private tabButtons = new Map<SidebarTab, HTMLButtonElement>();
   private filesPanel: HTMLElement;
@@ -114,6 +151,7 @@ export class Sidebar {
 
     this.treeContainer = document.createElement("div");
     this.treeContainer.className = "file-tree";
+    this.bindRootDropEvents();
     this.filesPanel.append(fileActions, this.treeContainer);
 
     // --- Search panel ---
@@ -208,9 +246,29 @@ export class Sidebar {
     }
   }
 
-  setTree(nodes: TreeNode[]): void {
+  setTree(nodes: TreeNode[], rootDir = ""): void {
     this.tree = nodes ?? [];
+    this.rootDir = rootDir.replace(/^\/+|\/+$/g, "");
     this.renderTree();
+  }
+
+  expandDir(dirPath: string): void {
+    const clean = dirPath.replace(/^\/+|\/+$/g, "");
+    if (!clean) return;
+    const parts = clean.split("/");
+    let acc = "";
+    let changed = false;
+    for (const part of parts) {
+      acc = acc ? `${acc}/${part}` : part;
+      if (!this.expandedDirs.has(acc)) {
+        this.expandedDirs.add(acc);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.saveExpandedDirs();
+      this.renderTree();
+    }
   }
 
   setActivePath(path: string): void {
@@ -371,6 +429,7 @@ export class Sidebar {
 
   private renderTree(): void {
     this.treeContainer.innerHTML = "";
+    this.dirRowEls.clear();
     if (this.tree.length === 0) {
       const empty = document.createElement("div");
       empty.className = "sidebar-empty";
@@ -381,6 +440,9 @@ export class Sidebar {
     const frag = document.createDocumentFragment();
     this.renderTreeNodes(this.tree, 0, frag);
     this.treeContainer.appendChild(frag);
+    if (this.activeDropDir !== null) {
+      this.applyDropIndicator(this.activeDropDir);
+    }
   }
 
   private renderTreeNodes(nodes: TreeNode[], depth: number, target: DocumentFragment): void {
@@ -391,7 +453,16 @@ export class Sidebar {
       const isActive = !isDir && node.path === this.activePath;
 
       row.className = `tree-row${isDir ? " is-dir" : " is-file"}${isActive ? " is-active" : ""}`;
+      if (this.draggedItem?.path === node.path) {
+        row.classList.add("is-dragging");
+      }
+      row.dataset.path = node.path;
+      row.draggable = true;
       row.style.paddingLeft = `${10 + depth * 14}px`;
+      if (isDir) {
+        this.dirRowEls.set(node.path, row);
+      }
+      this.bindRowDragEvents(row, node, isDir);
 
       const mainBtn = document.createElement("button");
       mainBtn.type = "button";
@@ -463,6 +534,175 @@ export class Sidebar {
         this.renderTreeNodes(node.children, depth + 1, target);
       }
     }
+  }
+
+  private bindRootDropEvents(): void {
+    this.treeContainer.addEventListener("dragover", (e) => {
+      const dragged = this.readDraggedItem(e);
+      if (!dragged) return;
+      const dest = computeMoveDestination(dragged.path, dragged.isDir, this.rootDir);
+      if (!dest) {
+        this.clearDropIndicator();
+        return;
+      }
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      this.setDropIndicator(this.rootDir);
+      this.clearHoverExpandTimer();
+    });
+
+    this.treeContainer.addEventListener("dragleave", (e) => {
+      const related = e.relatedTarget as Node | null;
+      if (!related || !this.treeContainer.contains(related)) {
+        this.clearDropIndicator();
+        this.clearHoverExpandTimer();
+      }
+    });
+
+    this.treeContainer.addEventListener("drop", (e) => {
+      const dragged = this.readDraggedItem(e);
+      if (!dragged) return;
+      const dest = computeMoveDestination(dragged.path, dragged.isDir, this.rootDir);
+      e.preventDefault();
+      this.clearDragState();
+      if (dest) {
+        void this.cb.onMove(dragged.path, dest, dragged.isDir);
+      }
+    });
+  }
+
+  private bindRowDragEvents(row: HTMLElement, node: TreeNode, isDir: boolean): void {
+    row.addEventListener("dragstart", (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".tree-row-actions")) {
+        e.preventDefault();
+        return;
+      }
+      this.draggedItem = { path: node.path, isDir };
+      row.classList.add("is-dragging");
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData(DRAG_MIME, JSON.stringify(this.draggedItem));
+        e.dataTransfer.setData("text/plain", node.path);
+      }
+    });
+
+    row.addEventListener("dragend", () => {
+      row.classList.remove("is-dragging");
+      this.clearDragState();
+    });
+
+    row.addEventListener("dragover", (e) => {
+      const dragged = this.readDraggedItem(e);
+      if (!dragged) return;
+      const targetDir = isDir ? node.path : parentDir(node.path);
+      const dest = computeMoveDestination(dragged.path, dragged.isDir, targetDir);
+      if (!dest) {
+        this.clearDropIndicator();
+        this.clearHoverExpandTimer();
+        e.stopPropagation();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      this.setDropIndicator(targetDir);
+
+      if (isDir && !this.expandedDirs.has(node.path)) {
+        this.scheduleHoverExpand(node.path);
+      } else {
+        this.clearHoverExpandTimer();
+      }
+    });
+
+    row.addEventListener("drop", (e) => {
+      const dragged = this.readDraggedItem(e);
+      if (!dragged) return;
+      const targetDir = isDir ? node.path : parentDir(node.path);
+      const dest = computeMoveDestination(dragged.path, dragged.isDir, targetDir);
+      e.preventDefault();
+      e.stopPropagation();
+      this.clearDragState();
+      if (dest) {
+        if (targetDir && targetDir !== this.rootDir) {
+          this.expandDir(targetDir);
+        }
+        void this.cb.onMove(dragged.path, dest, dragged.isDir);
+      }
+    });
+  }
+
+  private readDraggedItem(e: DragEvent): { path: string; isDir: boolean } | null {
+    if (this.draggedItem) return this.draggedItem;
+    const raw = e.dataTransfer?.getData(DRAG_MIME);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as { path?: unknown; isDir?: unknown };
+      if (typeof parsed.path === "string" && typeof parsed.isDir === "boolean") {
+        return { path: parsed.path, isDir: parsed.isDir };
+      }
+    } catch {
+      // Ignore malformed payload
+    }
+    return null;
+  }
+
+  private setDropIndicator(targetDir: string): void {
+    if (this.activeDropDir === targetDir) return;
+    this.clearDropIndicator();
+    this.activeDropDir = targetDir;
+    this.applyDropIndicator(targetDir);
+  }
+
+  private applyDropIndicator(targetDir: string): void {
+    if (targetDir === this.rootDir) {
+      this.treeContainer.classList.add("is-root-drop-target");
+      return;
+    }
+    const dirRow = this.dirRowEls.get(targetDir);
+    if (dirRow) {
+      dirRow.classList.add("is-drop-target");
+    } else {
+      this.treeContainer.classList.add("is-root-drop-target");
+    }
+  }
+
+  private clearDropIndicator(): void {
+    this.activeDropDir = null;
+    this.treeContainer.classList.remove("is-root-drop-target");
+    for (const el of this.dirRowEls.values()) {
+      el.classList.remove("is-drop-target");
+    }
+  }
+
+  private scheduleHoverExpand(dirPath: string): void {
+    if (this.hoverExpandPath === dirPath && this.hoverExpandTimer !== null) return;
+    this.clearHoverExpandTimer();
+    this.hoverExpandPath = dirPath;
+    this.hoverExpandTimer = window.setTimeout(() => {
+      this.hoverExpandTimer = null;
+      this.hoverExpandPath = "";
+      if (this.draggedItem) {
+        this.expandDir(dirPath);
+      }
+    }, AUTO_EXPAND_DELAY_MS);
+  }
+
+  private clearHoverExpandTimer(): void {
+    if (this.hoverExpandTimer !== null) {
+      window.clearTimeout(this.hoverExpandTimer);
+      this.hoverExpandTimer = null;
+    }
+    this.hoverExpandPath = "";
+  }
+
+  private clearDragState(): void {
+    this.draggedItem = null;
+    this.clearDropIndicator();
+    this.clearHoverExpandTimer();
+    this.treeContainer.querySelectorAll(".tree-row.is-dragging").forEach((el) => {
+      el.classList.remove("is-dragging");
+    });
   }
 
   private renderTagChip(): void {

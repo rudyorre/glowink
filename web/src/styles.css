@@ -508,6 +508,12 @@ button {
   padding: 6px 6px 14px;
 }
 
+.file-tree.is-root-drop-target {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  border-radius: 6px;
+}
+
 .sidebar-empty {
   padding: 20px 14px;
   text-align: center;
@@ -530,6 +536,20 @@ button {
 
 .tree-row.is-active {
   background: var(--accent-soft);
+}
+
+.tree-row.is-dragging {
+  opacity: 0.45;
+}
+
+.tree-row.is-drop-target {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.tree-row.is-drop-target .tree-icon,
+.tree-row.is-drop-target .tree-label {
+  color: var(--accent);
 }
 
 .tree-row.is-active .tree-label {

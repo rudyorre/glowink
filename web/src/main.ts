@@ -405,6 +405,8 @@ export class VaultApp {
       onNewNote: (folder) => void this.promptNewNote(folder ?? (this.activeVault || undefined)),
       onNewFolder: (folder) => void this.promptNewFolder(folder ?? (this.activeVault || undefined)),
       onRename: (path, isDir) => void this.promptRename(path, isDir),
+      onMove: (fromPath, toPath, isDir) =>
+        this.moveItem(fromPath, toPath, isDir, this.config.alwaysUpdateLinks, "Moved"),
       onDelete: (path, isDir) => void this.promptDelete(path, isDir),
       onRefresh: () => void this.refreshAll(),
       onToggleTheme: () => this.toggleTheme(),
@@ -1621,20 +1623,55 @@ export class VaultApp {
     const toPath = res.value.replace(/^\/+/, "");
     if (!toPath || toPath === fromPath) return;
 
-    // Flush unsaved edits if renaming the currently open note
-    if (this.currentNote && this.currentNote.path === fromPath && this.saveState === "unsaved") {
-      const saved = await this.saveCurrentNote();
-      if (!saved) return;
+    await this.moveItem(fromPath, toPath, isDir, res.checked, "Renamed");
+  }
+
+  private async moveItem(
+    fromPath: string,
+    toPath: string,
+    isDir: boolean,
+    updateLinks: boolean,
+    verb: "Renamed" | "Moved",
+  ): Promise<void> {
+    const affectsOpenNote =
+      this.currentNote !== null &&
+      (this.currentNote.path === fromPath ||
+        (isDir && this.currentNote.path.startsWith(`${fromPath}/`)));
+
+    if (affectsOpenNote) {
+      if (this.saveState === "conflict") {
+        showToast("Resolve the current note conflict before moving it", "error");
+        return;
+      }
+      if (this.saveState === "unsaved") {
+        const saved = await this.saveCurrentNote();
+        if (!saved) return;
+      }
     }
 
     try {
-      const result = await api.renameNote(fromPath, toPath, res.checked);
+      const result = await api.renameNote(fromPath, toPath, updateLinks);
       const updatedCount = (result.updatedFiles ?? []).length;
       const linkMsg =
         updatedCount > 0
           ? ` (updated links in ${updatedCount} ${updatedCount === 1 ? "note" : "notes"})`
           : "";
-      showToast(`Renamed to ${result.to}${linkMsg}`, "success", 4500);
+      showToast(`${verb} to ${result.to}${linkMsg}`, "success", 4500);
+
+      // Keep stored lastNote aligned with moved file/folder
+      try {
+        const lastNote = window.localStorage.getItem(STORAGE_LAST_NOTE);
+        if (lastNote === fromPath) {
+          window.localStorage.setItem(STORAGE_LAST_NOTE, result.to);
+        } else if (isDir && lastNote && lastNote.startsWith(`${fromPath}/`)) {
+          window.localStorage.setItem(
+            STORAGE_LAST_NOTE,
+            `${result.to}${lastNote.slice(fromPath.length)}`,
+          );
+        }
+      } catch {
+        // Ignore storage errors
+      }
 
       this.preview.invalidateEmbedCache();
       await this.refreshVaultData();
@@ -1648,10 +1685,18 @@ export class VaultApp {
         } else if (result.updatedFiles?.includes(this.currentNote.path)) {
           await this.openNote(this.currentNote.path, { pushHistory: false });
         }
+      } else if (this.currentAssetPath) {
+        if (this.currentAssetPath === fromPath) {
+          this.openAsset(result.to);
+        } else if (isDir && this.currentAssetPath.startsWith(`${fromPath}/`)) {
+          this.openAsset(`${result.to}${this.currentAssetPath.slice(fromPath.length)}`);
+        }
+      } else {
+        this.renderWelcome();
       }
       void this.refreshGitStatus();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Rename failed", "error");
+      showToast(err instanceof Error ? err.message : `${verb} failed`, "error");
     }
   }
 
@@ -1765,7 +1810,7 @@ export class VaultApp {
   }
 
   private applyVaultScope(): void {
-    this.sidebar.setTree(scopeTreeToVault(this.tree, this.activeVault));
+    this.sidebar.setTree(scopeTreeToVault(this.tree, this.activeVault), this.activeVault);
     this.updateDocumentTitle();
     this.updateDailyButtonTooltip();
   }
