@@ -201,6 +201,25 @@ export interface ResolveResponse {
   candidates: string[];
 }
 
+export interface GraphNode {
+  id: string;
+  path: string;
+  name: string;
+  folder: string;
+  tags: string[];
+  linkCount: number;
+}
+
+export interface GraphEdge {
+  source: string;
+  target: string;
+}
+
+export interface GraphResponse {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
 export interface GitStatusResponse {
   enabled: boolean;
   branch: string;

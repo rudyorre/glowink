@@ -210,6 +210,18 @@ func TestAPINotesAssetsSearchRenameAndSPA(t *testing.T) {
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"Moved/Renamed.md"`) {
 		t.Fatalf("files = %d %s", rr.Code, rr.Body.String())
 	}
+	rr = do(http.MethodGet, "/api/graph", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("graph = %d %s", rr.Code, rr.Body.String())
+	}
+	var graphResp index.GraphResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &graphResp); err != nil {
+		t.Fatalf("decode /api/graph: %v", err)
+	}
+	if len(graphResp.Nodes) != 2 || len(graphResp.Edges) != 1 ||
+		graphResp.Edges[0].Source != "README.md" || graphResp.Edges[0].Target != "Moved/Renamed.md" {
+		t.Fatalf("unexpected /api/graph: %+v", graphResp)
+	}
 
 	// Create folder & Delete to .trash
 	if rr := do(http.MethodPost, "/api/folder", `{"path":"Projects/2026"}`); rr.Code != http.StatusCreated {

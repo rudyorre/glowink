@@ -144,6 +144,30 @@ func TestIndexSearchResolveBacklinksAndTree(t *testing.T) {
 		t.Fatalf("backlinks = %+v, want 1 from README.md:2", meta.Backlinks)
 	}
 
+	// Graph emits all 5 notes and only resolved note-to-note edges (excludes shot.png embed).
+	graph := idx.Graph()
+	if len(graph.Nodes) != 5 {
+		t.Fatalf("graph nodes = %d, want 5", len(graph.Nodes))
+	}
+	if len(graph.Edges) != 2 {
+		t.Fatalf("graph edges = %+v, want 2 note-to-note edges", graph.Edges)
+	}
+	edgePairs := map[string]bool{}
+	for _, e := range graph.Edges {
+		edgePairs[e.Source+"->"+e.Target] = true
+	}
+	if !edgePairs["README.md->Why Plain Text.md"] ||
+		!edgePairs["Projects/Tickets/API Integration.md->Projects/Docs/Feature Flags.md"] {
+		t.Fatalf("unexpected graph edges: %+v", graph.Edges)
+	}
+	linkCounts := map[string]int{}
+	for _, n := range graph.Nodes {
+		linkCounts[n.Path] = n.LinkCount
+	}
+	if linkCounts["README.md"] != 1 || linkCounts["Why Plain Text.md"] != 1 || linkCounts["Interview Prep/System Design/1..md"] != 0 {
+		t.Fatalf("unexpected linkCounts: %+v", linkCounts)
+	}
+
 	// Quick switcher alias & fuzzy ranking.
 	files := idx.Files("PlainTextPhilosophy")
 	if len(files) == 0 || files[0].Path != "Why Plain Text.md" {

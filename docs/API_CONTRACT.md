@@ -216,6 +216,20 @@ Full-text + filename + tag search across indexed markdown files (case-insensitiv
 Lists all tags across the vault sorted by descending count.
 - `200`: `{ "tags": [{ "tag": "work", "count": 5 }] }`
 
+### `GET /api/graph`
+Returns the vault's note-to-note link graph for Global Graph View (only resolved note-to-note wikilinks are emitted as edges; self-links and asset embeds are excluded, deduplicated per directed pair).
+- `200`:
+```json
+{
+  "nodes": [
+    { "id": "README.md", "path": "README.md", "name": "README", "folder": "", "tags": ["obsidian"], "linkCount": 2 }
+  ],
+  "edges": [
+    { "source": "README.md", "target": "Why Plain Text.md" }
+  ]
+}
+```
+
 ### `GET /api/resolve?target=<target>&from=<currentNotePath>`
 Resolves an Obsidian wikilink/embed target (`Why Plain Text`, `Projects/Architecture Design`, `image.png`) using Obsidian shortest-path + relative resolution rules.
 - `200`: `{ "found": true, "path": "Why Plain Text.md", "candidates": ["Why Plain Text.md"] }`

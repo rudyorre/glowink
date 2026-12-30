@@ -341,6 +341,7 @@ export function renderHomeView(container: HTMLElement, opts: HomeViewOptions): v
   const stripCmds: Array<[HotkeyCommandId, string]> = [
     ["switcher:open", "Switcher"],
     ["daily-notes", "Daily"],
+    ["graph:open", "Graph"],
     ["app:toggle-left-sidebar", "Sidebar"],
     ["markdown:toggle-preview", "View"],
     ["app:open-settings", "Settings"],

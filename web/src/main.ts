@@ -50,6 +50,7 @@ import type {
   ViewMode,
 } from "./types";
 import { renderAuthView } from "./ui/auth";
+import { GraphView } from "./ui/graph";
 import { renderHomeView, releaseHref } from "./ui/home";
 import { InfoDrawer } from "./ui/info";
 
@@ -168,6 +169,7 @@ export class VaultApp {
 
   private currentNote: NoteResponse | null = null;
   private currentAssetPath: string | null = null;
+  private graphOpen = false;
   private currentContent = "";
   private savedContent = "";
   private currentEtag = "";
@@ -206,7 +208,9 @@ export class VaultApp {
   private excalidrawCardEl!: HTMLElement;
   private assetViewEl!: HTMLElement;
   private welcomeViewEl!: HTMLElement;
+  private graphViewEl!: HTMLElement;
   private dailyBtn!: HTMLButtonElement;
+  private graphBtn!: HTMLButtonElement;
   private themeBtn!: HTMLButtonElement;
   private settingsBtn!: HTMLButtonElement;
   private infoBtn!: HTMLButtonElement;
@@ -218,6 +222,7 @@ export class VaultApp {
   private isMac = detectMacPlatform();
   private sidebar!: Sidebar;
   private infoDrawer!: InfoDrawer;
+  private graphView!: GraphView;
   private editor!: NoteEditor;
   private preview!: PreviewPane;
   private changelogCache: ChangelogResponse | null = null;
@@ -313,6 +318,9 @@ export class VaultApp {
     if (this.editor) {
       this.editor.destroy();
     }
+    if (this.graphView) {
+      this.graphView.destroy();
+    }
   }
 
   private async mountApp(): Promise<void> {
@@ -371,14 +379,18 @@ export class VaultApp {
 
     await Promise.all([this.refreshVaultData(), this.refreshGitStatus()]);
 
-    // Open requested note from ?note=... or show the home screen
-    const urlNote = new URLSearchParams(window.location.search).get("note");
+    // Open requested note from ?note=... or graph from ?view=graph or show home screen
+    const urlParams = new URLSearchParams(window.location.search);
+    const urlNote = urlParams.get("note");
+    const urlView = urlParams.get("view");
     if (urlNote) {
       if (urlNote.toLowerCase().endsWith(".md")) {
         await this.openNote(urlNote, { pushHistory: false });
       } else {
         this.openAsset(urlNote);
       }
+    } else if (urlView === "graph") {
+      await this.openGraph({ pushHistory: false });
     } else {
       this.renderWelcome();
     }
@@ -487,6 +499,20 @@ export class VaultApp {
     this.qsBtn.addEventListener("mousedown", (e) => e.preventDefault());
     this.qsBtn.addEventListener("click", () => this.openSwitcher());
 
+    // Graph View button
+    this.graphBtn = document.createElement("button");
+    this.graphBtn.type = "button";
+    this.graphBtn.className = "icon-btn";
+    this.graphBtn.setAttribute("aria-label", "Graph View");
+    this.graphBtn.innerHTML = icons.graph;
+    this.graphBtn.addEventListener("click", () => {
+      if (this.graphOpen) {
+        void this.openHome();
+      } else {
+        void this.openGraph();
+      }
+    });
+
     // View mode segmented control
     const modeGroup = document.createElement("div");
     modeGroup.className = "view-mode-group";
@@ -538,6 +564,7 @@ export class VaultApp {
     rightGroup.append(
       this.statusPillEl,
       this.dailyBtn,
+      this.graphBtn,
       this.qsBtn,
       modeGroup,
       this.themeBtn,
@@ -617,6 +644,13 @@ export class VaultApp {
     this.welcomeViewEl = document.createElement("div");
     this.welcomeViewEl.className = "surface-card welcome-view is-hidden";
 
+    // Global Graph View surface
+    this.graphViewEl = document.createElement("div");
+    this.graphViewEl.className = "graph-surface is-hidden";
+    this.graphView = new GraphView(this.graphViewEl, {
+      onOpenNote: (path) => void this.openNote(path),
+    });
+
     main.append(
       header,
       this.conflictBannerEl,
@@ -625,6 +659,7 @@ export class VaultApp {
       this.excalidrawCardEl,
       this.assetViewEl,
       this.welcomeViewEl,
+      this.graphViewEl,
     );
 
     // Right Info Drawer
@@ -644,6 +679,7 @@ export class VaultApp {
       onNavigateWikilink: (target, heading, resolvedPath) =>
         void this.navigateWikilink(target, heading, resolvedPath),
       onSelectTag: (tag) => this.openTagSearch(tag),
+      onOpenGraph: () => void this.openGraph(),
       onClose: () => {
         this.infoOpen = false;
         this.syncLayoutClasses();
@@ -683,6 +719,7 @@ export class VaultApp {
     this.theme = theme;
     this.colorTheme = colorTheme;
     applyThemeAttributes(theme, colorTheme);
+    this.graphView?.refreshTheme();
   }
 
   private syncToolbarControls(): void {
@@ -709,6 +746,9 @@ export class VaultApp {
     }
     if (this.qsBtn) {
       this.qsBtn.title = this.withHotkey("Quick Switcher", "switcher:open");
+    }
+    if (this.graphBtn) {
+      this.graphBtn.title = this.withHotkey("Graph View", "graph:open");
     }
     if (this.statusPillEl) {
       this.statusPillEl.title = this.withHotkey("Save note", "editor:save-file");
@@ -744,6 +784,7 @@ export class VaultApp {
   private syncSurfaceVisibility(): void {
     const isNote = this.currentNote !== null;
     const isAsset = this.currentAssetPath !== null;
+    const isGraph = this.graphOpen;
     const isExcSafe = isNote && this.currentNote !== null && isExcalidrawNote(this.currentNote) && !this.excalidrawRawMode;
     const isExcRaw = isNote && this.currentNote !== null && isExcalidrawNote(this.currentNote) && this.excalidrawRawMode;
 
@@ -751,7 +792,10 @@ export class VaultApp {
     this.excalidrawCardEl.classList.toggle("is-hidden", !isExcSafe);
     this.excalidrawBannerEl.classList.toggle("is-hidden", !isExcRaw);
     this.assetViewEl.classList.toggle("is-hidden", !isAsset);
-    this.welcomeViewEl.classList.toggle("is-hidden", isNote || isAsset);
+    this.graphViewEl.classList.toggle("is-hidden", !isGraph);
+    this.welcomeViewEl.classList.toggle("is-hidden", isNote || isAsset || isGraph);
+    this.graphBtn?.classList.toggle("is-active", isGraph);
+    this.graphView?.setActive(isGraph);
     this.statusPillEl.classList.toggle(
       "is-hidden",
       !isNote || isExcSafe || !this.saveStatus.isVisible(),
@@ -807,10 +851,85 @@ export class VaultApp {
   private async refreshAll(): Promise<void> {
     this.preview.invalidateEmbedCache();
     await Promise.all([this.refreshVaultData(), this.refreshGitStatus(), this.sidebar.refreshTags()]);
-    if (!this.currentNote && !this.currentAssetPath) {
+    if (this.graphOpen) {
+      await this.loadGraphData();
+    } else if (!this.currentNote && !this.currentAssetPath) {
       this.renderWelcome();
     }
     showToast("Vault refreshed", "info", 1800);
+  }
+
+  private async openGraph(opts: { pushHistory?: boolean } = {}): Promise<void> {
+    if (this.currentNote) {
+      if (this.saveState === "conflict") {
+        const discard = await openConfirmDialog({
+          title: "Unresolved conflict",
+          message: `Discard your conflicted edits in "${this.currentNote.path}" and open Graph View?`,
+          confirmText: "Discard & Leave",
+          danger: true,
+        });
+        if (!discard) return;
+      } else if (this.saveState === "unsaved") {
+        const ok = await this.saveCurrentNote();
+        if (!ok) return;
+      }
+    }
+    if (this.autosaveTimer !== null) {
+      window.clearTimeout(this.autosaveTimer);
+      this.autosaveTimer = null;
+    }
+
+    const lastNotePath =
+      this.currentNote?.path ??
+      (() => {
+        try {
+          return window.localStorage.getItem(STORAGE_LAST_NOTE);
+        } catch {
+          return null;
+        }
+      })();
+
+    this.currentNote = null;
+    this.currentAssetPath = null;
+    this.graphOpen = true;
+    this.sidebar.setActivePath("");
+    this.titleEl.textContent = "Graph View";
+    this.titleEl.title = "";
+    this.titleEl.classList.add("is-static");
+    this.updateDocumentTitle();
+    this.infoDrawer.render(null);
+    this.setSaveState("saved");
+    this.syncSurfaceVisibility();
+
+    if (isMobileViewport()) {
+      this.sidebarOpen = false;
+      this.syncLayoutClasses();
+    }
+
+    if (opts.pushHistory !== false) {
+      const nextUrl = "?view=graph";
+      if (window.location.search !== nextUrl) {
+        try {
+          window.history.pushState({ view: "graph" }, "", nextUrl);
+        } catch {
+          // Ignore history errors
+        }
+      }
+    }
+
+    await this.loadGraphData(lastNotePath);
+  }
+
+  private async loadGraphData(activeNotePath?: string | null): Promise<void> {
+    try {
+      const data = await api.getGraph();
+      this.graphView.setData(data, {
+        vaultPrefix: this.activeVault,
+        activeNotePath: activeNotePath ?? null,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to load graph", "error");
+    }
   }
 
   private async openHome(): Promise<void> {
@@ -867,6 +986,7 @@ export class VaultApp {
       const normalizedContent = note.content.replace(/\r\n/g, "\n");
       this.currentNote = note;
       this.currentAssetPath = null;
+      this.graphOpen = false;
       this.currentContent = normalizedContent;
       this.savedContent = normalizedContent;
       this.currentEtag = note.etag;
@@ -930,6 +1050,7 @@ export class VaultApp {
   private openAsset(path: string, opts: { revealInSidebar?: boolean } = {}): void {
     this.currentNote = null;
     this.currentAssetPath = path;
+    this.graphOpen = false;
     this.sidebar.setActivePath(path, opts.revealInSidebar !== false);
     this.infoDrawer.render(null);
     this.renderTitle(path, false);
@@ -1076,6 +1197,7 @@ export class VaultApp {
   private renderWelcome(opts: { pushHistory?: boolean } = {}): void {
     this.currentNote = null;
     this.currentAssetPath = null;
+    this.graphOpen = false;
     this.sidebar.setActivePath("");
     this.titleEl.textContent = "Home";
     this.titleEl.title = "";
@@ -1118,6 +1240,13 @@ export class VaultApp {
       onNewFolder: () => void this.promptNewFolder(this.activeVault || undefined),
       onOpenNote: (path) => void this.openNote(path),
       onOpenAsset: (path) => this.openAsset(path),
+      extraActions: [
+        {
+          label: "Graph View",
+          icon: icons.graph,
+          onClick: () => void this.openGraph(),
+        },
+      ],
     });
     this.syncSurfaceVisibility();
   }
@@ -1149,6 +1278,8 @@ export class VaultApp {
     if (activePath) {
       const base = activePath.split("/").pop()?.replace(/\.md$/i, "") || activePath;
       document.title = `${base} — glowink`;
+    } else if (this.graphOpen) {
+      document.title = "Graph View — glowink";
     } else {
       document.title = "Home — glowink";
     }
@@ -1728,6 +1859,9 @@ export class VaultApp {
     this.sidebar.setTree(scopeTreeToVault(this.tree, this.activeVault), this.activeVault);
     this.updateDocumentTitle();
     this.updateDailyButtonTooltip();
+    if (this.graphOpen) {
+      void this.loadGraphData();
+    }
   }
 
   private updateDailyButtonTooltip(): void {
@@ -1771,6 +1905,7 @@ export class VaultApp {
         initialTab,
         onPreviewTheme: (mode, color) => {
           applyThemeAttributes(mode, color);
+          this.graphView?.refreshTheme();
         },
         onSave: async (payload) => {
           const prevVault = this.activeVault;
@@ -1913,6 +2048,13 @@ export class VaultApp {
         keywords: `daily today day journal ${activeCfg.label} ${activeCfg.vault}`,
         icon: icons.calendar,
         onSelect: () => void this.openDailyNoteForVault(activeCfg.vault),
+      },
+      {
+        title: "Graph View",
+        subtitle: "Visualize note links across your vault",
+        keywords: "graph view network links map connections nodes",
+        icon: icons.graph,
+        onSelect: () => void this.openGraph(),
       },
       {
         title: "New Folder",
@@ -2080,6 +2222,9 @@ export class VaultApp {
       case "daily-notes":
         void this.handleOpenDailyNote();
         break;
+      case "graph:open":
+        void this.openGraph();
+        break;
       case "editor:save-file":
         void this.saveCurrentNote();
         break;
@@ -2093,12 +2238,18 @@ export class VaultApp {
   }
 
   private async handlePopState(): Promise<void> {
-    const notePath = new URLSearchParams(window.location.search).get("note");
+    const params = new URLSearchParams(window.location.search);
+    const notePath = params.get("note");
+    const view = params.get("view");
     if (notePath) {
       if (notePath !== this.currentNote?.path) {
         await this.openNote(notePath, { pushHistory: false });
       }
-    } else if (this.currentNote || this.currentAssetPath) {
+    } else if (view === "graph") {
+      if (!this.graphOpen) {
+        await this.openGraph({ pushHistory: false });
+      }
+    } else if (this.currentNote || this.currentAssetPath || this.graphOpen) {
       this.renderWelcome();
     }
   }
