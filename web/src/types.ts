@@ -251,6 +251,6 @@ export interface ApiErrorBody {
   currentMtime?: string;
 }
 
-export type ViewMode = "edit" | "split" | "preview";
+export type ViewMode = "live" | "source" | "reading";
 export type SaveState = "saved" | "unsaved" | "saving" | "conflict" | "error";
 export type SidebarTab = "files" | "search" | "tags";

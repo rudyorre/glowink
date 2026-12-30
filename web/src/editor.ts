@@ -34,18 +34,42 @@ import {
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import { vim } from "@replit/codemirror-vim";
+import { createLivePreviewExtensions } from "./livePreview";
 import { parseWikilinkInner, type ParsedWikilink } from "./markdown";
-import type { FileEntry } from "./types";
+import type { FileEntry, NoteLink, ViewMode } from "./types";
 
 export interface NoteEditorOptions {
   parent: HTMLElement;
   vimMode: boolean;
   showLineNumber: boolean;
+  livePreview?: boolean;
   getFiles: () => FileEntry[];
+  getCurrentLinks?: () => NoteLink[];
   onChange: (content: string) => void;
   onSaveShortcut: () => void;
   onWikilinkClick: (link: ParsedWikilink) => void;
+  onTagClick?: (tag: string) => void;
   onImagePaste: (file: File, insertAtCursor: (snippet: string) => void) => void;
+}
+
+/**
+ * Resolves a stored view mode string into the consolidated ViewMode union,
+ * migrating legacy "split" -> "live", "edit" -> "source", and "preview" -> "reading".
+ */
+export function resolveViewMode(stored: string | null | undefined): ViewMode {
+  switch (stored) {
+    case "live":
+    case "split":
+      return "live";
+    case "source":
+    case "edit":
+      return "source";
+    case "reading":
+    case "preview":
+      return "reading";
+    default:
+      return "live";
+  }
 }
 
 export type EditorLink =
@@ -553,6 +577,8 @@ export class NoteEditor {
   private view: EditorView;
   private vimCompartment = new Compartment();
   private lineNumCompartment = new Compartment();
+  private livePreviewCompartment = new Compartment();
+  private livePreviewExtensions: ReturnType<typeof createLivePreviewExtensions>;
   private suppressChange = false;
 
   constructor(private opts: NoteEditorOptions) {
@@ -718,11 +744,21 @@ export class NoteEditor {
       };
     };
 
+    this.livePreviewExtensions = createLivePreviewExtensions({
+      getFiles: opts.getFiles,
+      getCurrentLinks: opts.getCurrentLinks,
+      onWikilinkClick: opts.onWikilinkClick,
+      onExternalUrlClick: (url) => openExternalUrl(url),
+      onTagClick: opts.onTagClick,
+      onSaveShortcut: opts.onSaveShortcut,
+    });
+
     const state = EditorState.create({
       doc: "",
       extensions: [
         this.vimCompartment.of(opts.vimMode ? vim() : []),
         this.lineNumCompartment.of(opts.showLineNumber ? [lineNumbers(), highlightActiveLineGutter()] : []),
+        this.livePreviewCompartment.of(opts.livePreview ? this.livePreviewExtensions : []),
         history(),
         drawSelection(),
         dropCursor(),
@@ -867,6 +903,22 @@ export class NoteEditor {
         enabled ? [lineNumbers(), highlightActiveLineGutter()] : [],
       ),
     });
+  }
+
+  setLivePreview(enabled: boolean): void {
+    this.flushTableEdits();
+    this.view.dispatch({
+      effects: this.livePreviewCompartment.reconfigure(
+        enabled ? this.livePreviewExtensions : [],
+      ),
+    });
+  }
+
+  flushTableEdits(): void {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active.classList.contains("cm-table-cell") && this.view.dom.contains(active)) {
+      active.blur();
+    }
   }
 
   scrollToLine(lineNumber: number): void {

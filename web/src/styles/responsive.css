@@ -50,16 +50,7 @@
     z-index: 15;
   }
 
-  .mode-split,
   .mode-label {
-    display: none;
-  }
-
-  .workspace[data-view-mode="split"] {
-    grid-template-columns: 1fr;
-  }
-
-  .workspace[data-view-mode="split"] .preview-pane {
     display: none;
   }
 

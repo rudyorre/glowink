@@ -8,7 +8,7 @@ import {
   scopeFilesToVault,
   scopeTreeToVault,
 } from "./daily";
-import { NoteEditor, resolveInitialVimMode } from "./editor";
+import { NoteEditor, resolveInitialVimMode, resolveViewMode } from "./editor";
 import {
   buildHotkeysPayload,
   defaultHotkeys,
@@ -180,7 +180,7 @@ export class VaultApp {
   private colorTheme: ColorThemeId = DEFAULT_COLOR_THEME;
   private vimMode = true;
   private showLineNumber = true;
-  private viewMode: ViewMode = "split";
+  private viewMode: ViewMode = "live";
   private activeVault = "";
   private sidebarOpen = !isMobileViewport();
   private infoOpen = false;
@@ -355,14 +355,8 @@ export class VaultApp {
     this.showLineNumber =
       storedLineNum !== null ? storedLineNum === "true" : this.config.showLineNumber;
 
-    const storedView = window.localStorage.getItem(STORAGE_VIEW) as ViewMode | null;
-    if (isMobileViewport()) {
-      this.viewMode = storedView === "preview" ? "preview" : "edit";
-    } else if (storedView === "edit" || storedView === "split" || storedView === "preview") {
-      this.viewMode = storedView;
-    } else {
-      this.viewMode = "split";
-    }
+    const storedView = window.localStorage.getItem(STORAGE_VIEW);
+    this.viewMode = resolveViewMode(storedView);
 
     this.buildShell();
     window.addEventListener("keydown", this.keydownBound, true);
@@ -520,9 +514,9 @@ export class VaultApp {
     modeGroup.setAttribute("aria-label", "View mode");
 
     const modeDefs: Array<{ mode: ViewMode; label: string; icon: string }> = [
-      { mode: "edit", label: "Edit", icon: icons.code },
-      { mode: "split", label: "Split", icon: icons.split },
-      { mode: "preview", label: "Preview", icon: icons.eye },
+      { mode: "live", label: "Live", icon: icons.edit },
+      { mode: "source", label: "Source", icon: icons.code },
+      { mode: "reading", label: "Reading", icon: icons.eye },
     ];
     for (const def of modeDefs) {
       const btn = document.createElement("button");
@@ -694,11 +688,14 @@ export class VaultApp {
       parent: this.editorHostEl,
       vimMode: this.vimMode,
       showLineNumber: this.showLineNumber,
+      livePreview: this.viewMode === "live",
       getFiles: () => this.files,
+      getCurrentLinks: () => this.currentNote?.links ?? [],
       onChange: (content) => this.handleEditorChange(content),
       onSaveShortcut: () => void this.saveCurrentNote(),
       onWikilinkClick: (link: ParsedWikilink) =>
         void this.navigateWikilink(link.target, link.heading, ""),
+      onTagClick: (tag) => this.openTagSearch(tag),
       onImagePaste: (file, insert) => void this.handleImagePaste(file, insert),
     });
 
@@ -757,9 +754,9 @@ export class VaultApp {
       this.settingsBtn.title = this.withHotkey("Settings", "app:open-settings");
     }
     const modeLabels: Record<ViewMode, string> = {
-      edit: "Edit view",
-      split: "Split view",
-      preview: "Preview view",
+      live: "Live Preview (editable)",
+      source: "Markdown Source",
+      reading: "Reading View",
     };
     for (const [mode, btn] of this.viewModeBtns.entries()) {
       btn.title = this.withHotkey(modeLabels[mode], "markdown:toggle-preview");
@@ -1288,7 +1285,7 @@ export class VaultApp {
   private handleEditorChange(content: string): void {
     this.currentContent = content;
 
-    if (this.currentNote && this.viewMode !== "edit") {
+    if (this.currentNote && this.viewMode === "reading") {
       if (this.previewTimer !== null) window.clearTimeout(this.previewTimer);
       this.previewTimer = window.setTimeout(() => {
         if (this.currentNote) {
@@ -1325,6 +1322,7 @@ export class VaultApp {
 
   private async saveCurrentNote(opts: { force?: boolean } = {}): Promise<boolean> {
     if (!this.currentNote) return true;
+    this.editor?.flushTableEdits();
     if (this.saveInFlight) return this.saveInFlight;
     if (!opts.force && this.saveState === "conflict") return false;
     if (!opts.force && this.currentContent === this.savedContent) {
@@ -1519,7 +1517,7 @@ export class VaultApp {
       await api.saveNote(notePath, "");
       await this.refreshVaultData();
       await this.openNote(notePath);
-      this.setViewMode(this.viewMode === "preview" ? "edit" : this.viewMode);
+      this.setViewMode(this.viewMode === "reading" ? "live" : this.viewMode);
       this.editor.focus();
       showToast(`Created ${notePath}`, "success");
       void this.refreshGitStatus();
@@ -1873,7 +1871,7 @@ export class VaultApp {
   private isEditorVisible(): boolean {
     return (
       this.currentNote !== null &&
-      this.viewMode !== "preview" &&
+      this.viewMode !== "reading" &&
       !(isExcalidrawNote(this.currentNote) && !this.excalidrawRawMode)
     );
   }
@@ -2020,8 +2018,8 @@ export class VaultApp {
         void this.refreshGitStatus();
       }
       await this.openNote(res.path);
-      if (res.created && this.viewMode === "preview") {
-        this.setViewMode("edit");
+      if (res.created && this.viewMode === "reading") {
+        this.setViewMode("live");
       }
       if (res.created) {
         this.editor.focus();
@@ -2109,10 +2107,6 @@ export class VaultApp {
 
   private handleViewportChange(isMobile: boolean): void {
     if (isMobile) {
-      if (this.viewMode === "split") {
-        this.viewMode = "edit";
-        this.syncViewModeClasses();
-      }
       if (this.sidebarOpen && this.infoOpen) {
         this.infoOpen = false;
         this.syncLayoutClasses();
@@ -2149,8 +2143,13 @@ export class VaultApp {
     } catch {
       // Ignore
     }
+    this.editor.setLivePreview(mode === "live");
     this.syncViewModeClasses();
-    if (this.currentNote && mode !== "edit" && (!isExcalidrawNote(this.currentNote) || this.excalidrawRawMode)) {
+    if (
+      this.currentNote &&
+      mode === "reading" &&
+      (!isExcalidrawNote(this.currentNote) || this.excalidrawRawMode)
+    ) {
       this.preview.render(
         this.currentContent,
         this.currentNote.path,
@@ -2158,17 +2157,13 @@ export class VaultApp {
         this.currentNote.links ?? [],
       );
     }
-    if (mode !== "preview") {
+    if (mode !== "reading") {
       this.editor.focus();
     }
   }
 
   private cycleViewMode(): void {
-    if (isMobileViewport()) {
-      this.setViewMode(this.viewMode === "preview" ? "edit" : "preview");
-      return;
-    }
-    const order: ViewMode[] = ["edit", "split", "preview"];
+    const order: ViewMode[] = ["live", "source", "reading"];
     const next = order[(order.indexOf(this.viewMode) + 1) % order.length];
     this.setViewMode(next);
   }

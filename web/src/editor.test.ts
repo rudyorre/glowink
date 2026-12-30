@@ -5,6 +5,7 @@ import {
   findWikilinkAtPos,
   isSafeExternalUrl,
   resolveInitialVimMode,
+  resolveViewMode,
 } from "./editor";
 
 describe("Editor & URL helpers", () => {
@@ -124,5 +125,16 @@ describe("Editor & URL helpers", () => {
     expect(resolveInitialVimMode(true, null, false)).toBe(true);
     expect(resolveInitialVimMode(true, "false", false)).toBe(false);
     expect(resolveInitialVimMode(false, "true", false)).toBe(true);
+  });
+
+  it("defaults to Live Preview and migrates legacy viewMode preferences", () => {
+    expect(resolveViewMode(null)).toBe("live");
+    expect(resolveViewMode("live")).toBe("live");
+    expect(resolveViewMode("split")).toBe("live");
+    expect(resolveViewMode("source")).toBe("source");
+    expect(resolveViewMode("edit")).toBe("source");
+    expect(resolveViewMode("reading")).toBe("reading");
+    expect(resolveViewMode("preview")).toBe("reading");
+    expect(resolveViewMode("bogus")).toBe("live");
   });
 });
