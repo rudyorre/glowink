@@ -268,10 +268,18 @@ describe("Quick Switcher modal", () => {
 
     // Click Nord + Dark, then Cancel -> should revert to light + glowink
     const cancelPromise = openSettingsDialog(baseOpts);
+    const saveBtn = document.querySelector<HTMLButtonElement>('.settings-actions button[type="submit"]')!;
+    expect(saveBtn.disabled).toBe(true);
     document.querySelector<HTMLButtonElement>('.theme-card[data-color-theme="nord"]')!.click();
     expect(onPreviewTheme).toHaveBeenLastCalledWith("light", "nord");
+    expect(saveBtn.disabled).toBe(false);
+    // Picking original theme again re-disables Save
+    document.querySelector<HTMLButtonElement>('.theme-card[data-color-theme="glowink"]')!.click();
+    expect(saveBtn.disabled).toBe(true);
+    document.querySelector<HTMLButtonElement>('.theme-card[data-color-theme="nord"]')!.click();
     document.querySelector<HTMLButtonElement>('.theme-mode-btn[data-theme-mode="dark"]')!.click();
     expect(onPreviewTheme).toHaveBeenLastCalledWith("dark", "nord");
+    expect(saveBtn.disabled).toBe(false);
 
     document.querySelector<HTMLButtonElement>(".settings-actions .btn-secondary")!.click();
     await expect(cancelPromise).resolves.toBe(false);

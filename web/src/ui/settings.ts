@@ -296,6 +296,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     const previewDraftTheme = () => {
       renderAppearanceState();
       opts.onPreviewTheme?.(draftThemeMode, draftColorTheme);
+      syncSaveButton();
     };
 
     for (const def of [
@@ -579,6 +580,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
         return true;
       }
 
+      if (draftThemeMode !== initialThemeMode || draftColorTheme !== initialColorTheme) return true;
       if (!opts.hideVimOption && vimToggle.input.checked !== opts.vimMode) return true;
       if (lineNumToggle.input.checked !== opts.showLineNumber) return true;
       if (!opts.hideVimOption && hotkeysChanged(initialHotkeys, draftHotkeys)) return true;
@@ -586,9 +588,9 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       return false;
     };
 
-    const syncSaveButton = () => {
+    function syncSaveButton(): void {
       saveBtn.disabled = saving || !hasChanges();
-    };
+    }
 
     const updatePreview = () => {
       const base = getSelectedConfig();
