@@ -182,4 +182,16 @@ describe("Sidebar drag-and-drop moves", () => {
     fileTree.dispatchEvent(makeDragEvent("drop", dt));
     expect(onMove).toHaveBeenCalledWith("Work/Sub/note.md", "Work/note.md", false);
   });
+
+  it("exposes a New subfolder button on folder rows", () => {
+    const onNewFolder = vi.fn();
+    const sidebar = new Sidebar(root, makeCallbacks({ onNewFolder }));
+    sidebar.setTree(tree);
+
+    const dirRow = root.querySelector<HTMLElement>('.tree-row[data-path="Projects"]')!;
+    const subfolderBtn = dirRow.querySelector<HTMLButtonElement>('button[aria-label="New subfolder"]')!;
+    expect(subfolderBtn).not.toBeNull();
+    subfolderBtn.click();
+    expect(onNewFolder).toHaveBeenCalledWith("Projects");
+  });
 });

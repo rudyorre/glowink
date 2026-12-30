@@ -1182,7 +1182,13 @@ export class VaultApp {
     newBtn.textContent = "New Note";
     newBtn.addEventListener("click", () => void this.promptNewNote());
 
-    actions.append(qsBtn, dailyBtn, newBtn);
+    const newFolderBtn = document.createElement("button");
+    newFolderBtn.type = "button";
+    newFolderBtn.className = "btn btn-secondary";
+    newFolderBtn.textContent = "New Folder";
+    newFolderBtn.addEventListener("click", () => void this.promptNewFolder(this.activeVault || undefined));
+
+    actions.append(qsBtn, dailyBtn, newBtn, newFolderBtn);
 
     const lastNote = window.localStorage.getItem(STORAGE_LAST_NOTE);
     if (lastNote && hasPathInTree(this.tree, lastNote)) {
@@ -1604,6 +1610,7 @@ export class VaultApp {
     try {
       await api.createFolder(path);
       await this.refreshVaultData();
+      this.sidebar.expandDir(path);
       showToast(`Created folder "${path}"`, "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to create folder", "error");
@@ -1966,6 +1973,13 @@ export class VaultApp {
         keywords: `daily today day journal ${activeCfg.label} ${activeCfg.vault}`,
         icon: icons.calendar,
         onSelect: () => void this.openDailyNoteForVault(activeCfg.vault),
+      },
+      {
+        title: "New Folder",
+        subtitle: "Create a new directory in your vault",
+        keywords: "new folder directory mkdir create",
+        icon: icons.folderPlus,
+        onSelect: () => void this.promptNewFolder(this.activeVault || undefined),
       },
       {
         title: "Settings",

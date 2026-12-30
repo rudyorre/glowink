@@ -518,8 +518,9 @@ export class Sidebar {
       const rowActions = document.createElement("div");
       rowActions.className = "tree-row-actions";
       if (isDir) {
-        rowActions.appendChild(
+        rowActions.append(
           this.makeMiniBtn(icons.plus, "New note in folder", () => this.cb.onNewNote(node.path)),
+          this.makeMiniBtn(icons.folderPlus, "New subfolder", () => this.cb.onNewFolder(node.path)),
         );
       }
       rowActions.append(
