@@ -11,6 +11,92 @@ import type {
 } from "../types";
 
 const EXPANDED_STORAGE_KEY = "glowink.expandedDirs";
+const DRAG_MIME = "application/x-glowink-items";
+const AUTO_EXPAND_DELAY_MS = 550;
+
+export interface TreeSelectionItem {
+  path: string;
+  isDir: boolean;
+}
+
+export interface PlannedMove {
+  fromPath: string;
+  toPath: string;
+  isDir: boolean;
+}
+
+function parentDir(path: string): string {
+  const idx = path.lastIndexOf("/");
+  return idx > 0 ? path.slice(0, idx) : "";
+}
+
+/**
+ * Computes the destination vault path when moving `fromPath` into `targetDir`.
+ * Returns null if the move is a no-op (already in `targetDir`) or invalid (moving a folder into itself/descendant).
+ */
+export function computeMoveDestination(
+  fromPath: string,
+  isDir: boolean,
+  targetDir: string,
+): string | null {
+  const cleanFrom = fromPath.replace(/^\/+|\/+$/g, "");
+  if (!cleanFrom) return null;
+  const baseName = cleanFrom.split("/").pop();
+  if (!baseName) return null;
+  const cleanTarget = targetDir.replace(/^\/+|\/+$/g, "");
+  const toPath = cleanTarget ? `${cleanTarget}/${baseName}` : baseName;
+  if (toPath === cleanFrom) return null;
+  if (isDir && (cleanTarget === cleanFrom || cleanTarget.startsWith(`${cleanFrom}/`))) {
+    return null;
+  }
+  return toPath;
+}
+
+/**
+ * Deduplicates selected tree items and drops any item whose ancestor directory is also selected
+ * so bulk move/delete only acts on top-level roots.
+ */
+export function deduplicateSelection(items: TreeSelectionItem[]): TreeSelectionItem[] {
+  const byPath = new Map<string, TreeSelectionItem>();
+  for (const item of items) {
+    const clean = item.path.replace(/^\/+|\/+$/g, "");
+    if (!clean) continue;
+    if (!byPath.has(clean)) {
+      byPath.set(clean, { path: clean, isDir: item.isDir });
+    }
+  }
+  const unique = Array.from(byPath.values());
+  const dirPaths = unique.filter((i) => i.isDir).map((i) => i.path);
+  return unique.filter(
+    (item) => !dirPaths.some((dir) => item.path !== dir && item.path.startsWith(`${dir}/`)),
+  );
+}
+
+/**
+ * Plans a bulk move of one or more items into `targetDir`.
+ * Returns an empty array if any folder would move into itself/descendant, if two items
+ * collide at the same destination basename, or if nothing would actually move.
+ */
+export function planBulkMove(items: TreeSelectionItem[], targetDir: string): PlannedMove[] {
+  const roots = deduplicateSelection(items);
+  if (roots.length === 0) return [];
+  const cleanTarget = targetDir.replace(/^\/+|\/+$/g, "");
+  const planned: PlannedMove[] = [];
+  const seenTargets = new Set<string>();
+
+  for (const item of roots) {
+    if (item.isDir && (cleanTarget === item.path || cleanTarget.startsWith(`${item.path}/`))) {
+      return [];
+    }
+    const dest = computeMoveDestination(item.path, item.isDir, cleanTarget);
+    if (!dest) continue;
+    const key = dest.toLowerCase();
+    if (seenTargets.has(key)) return [];
+    seenTargets.add(key);
+    planned.push({ fromPath: item.path, toPath: dest, isDir: item.isDir });
+  }
+  return planned;
+}
 
 export interface SidebarCallbacks {
   onOpenHome: () => void;
@@ -20,7 +106,9 @@ export interface SidebarCallbacks {
   onNewNote: (folderPrefix?: string) => void;
   onNewFolder: (folderPrefix?: string) => void;
   onRename: (path: string, isDir: boolean) => void;
+  onMove: (moves: PlannedMove[]) => Promise<void> | void;
   onDelete: (path: string, isDir: boolean) => void;
+  onDeleteMany: (items: TreeSelectionItem[]) => void;
   onRefresh: () => void;
   onToggleTheme: () => void;
   onGitPull: () => Promise<void>;
@@ -31,12 +119,27 @@ export interface SidebarCallbacks {
 export class Sidebar {
   private activeTab: SidebarTab = "files";
   private tree: TreeNode[] = [];
+  private rootDir = "";
   private activePath = "";
   private expandedDirs: Set<string>;
   private tags: TagCount[] = [];
   private activeTagFilter = "";
   private searchQuery = "";
   private searchSeq = 0;
+
+  private draggedItems: TreeSelectionItem[] = [];
+  private dragAutoExpanded = new Set<string>();
+  private dirRowEls = new Map<string, HTMLElement>();
+  private activeDropDir: string | null = null;
+  private hoverExpandTimer: number | null = null;
+  private hoverExpandPath = "";
+
+  private selectedPaths = new Set<string>();
+  private selectionAnchorPath = "";
+  private visibleItems: TreeSelectionItem[] = [];
+  private nodeTypeByPath = new Map<string, boolean>();
+  private selectionBarEl: HTMLElement;
+  private selectionCountEl: HTMLElement;
 
   private tabButtons = new Map<SidebarTab, HTMLButtonElement>();
   private filesPanel: HTMLElement;
@@ -112,9 +215,39 @@ export class Sidebar {
       this.makeIconBtn(icons.refresh, "Refresh Vault", () => this.cb.onRefresh()),
     );
 
+    this.selectionBarEl = document.createElement("div");
+    this.selectionBarEl.className = "selection-bar is-hidden";
+
+    this.selectionCountEl = document.createElement("span");
+    this.selectionCountEl.className = "selection-count";
+
+    const selActions = document.createElement("div");
+    selActions.className = "selection-actions";
+
+    const bulkTrashBtn = document.createElement("button");
+    bulkTrashBtn.type = "button";
+    bulkTrashBtn.className = "btn btn-xs btn-danger";
+    bulkTrashBtn.innerHTML = `${icons.trash}<span>Trash</span>`;
+    bulkTrashBtn.title = "Move selected items to .trash";
+    bulkTrashBtn.addEventListener("click", () => {
+      const items = deduplicateSelection(this.getSelectedItems());
+      if (items.length > 0) {
+        this.cb.onDeleteMany(items);
+      }
+    });
+
+    const clearSelBtn = this.makeIconBtn(icons.close, "Clear selection (Esc)", () =>
+      this.clearSelection(),
+    );
+    clearSelBtn.classList.add("selection-clear-btn");
+
+    selActions.append(bulkTrashBtn, clearSelBtn);
+    this.selectionBarEl.append(this.selectionCountEl, selActions);
+
     this.treeContainer = document.createElement("div");
     this.treeContainer.className = "file-tree";
-    this.filesPanel.append(fileActions, this.treeContainer);
+    this.bindRootDropEvents();
+    this.filesPanel.append(fileActions, this.selectionBarEl, this.treeContainer);
 
     // --- Search panel ---
     this.searchPanel = document.createElement("div");
@@ -208,15 +341,86 @@ export class Sidebar {
     }
   }
 
-  setTree(nodes: TreeNode[]): void {
+  setTree(nodes: TreeNode[], rootDir = ""): void {
     this.tree = nodes ?? [];
+    this.rootDir = rootDir.replace(/^\/+|\/+$/g, "");
+    this.nodeTypeByPath.clear();
+    this.indexNodeTypes(this.tree);
+    for (const p of Array.from(this.selectedPaths)) {
+      if (!this.nodeTypeByPath.has(p)) {
+        this.selectedPaths.delete(p);
+      }
+    }
     this.renderTree();
   }
 
-  setActivePath(path: string): void {
+  hasSelection(): boolean {
+    return this.selectedPaths.size > 0;
+  }
+
+  clearSelection(rerender = true): void {
+    if (this.selectedPaths.size === 0) return;
+    this.selectedPaths.clear();
+    if (rerender) {
+      this.renderTree();
+    } else {
+      this.renderSelectionBar();
+    }
+  }
+
+  private indexNodeTypes(nodes: TreeNode[]): void {
+    for (const n of nodes) {
+      this.nodeTypeByPath.set(n.path, n.type === "dir");
+      if (n.children && n.children.length > 0) {
+        this.indexNodeTypes(n.children);
+      }
+    }
+  }
+
+  private getSelectedItems(): TreeSelectionItem[] {
+    const out: TreeSelectionItem[] = [];
+    for (const path of this.selectedPaths) {
+      const isDir = this.nodeTypeByPath.get(path);
+      if (isDir !== undefined) {
+        out.push({ path, isDir });
+      }
+    }
+    return out;
+  }
+
+  private renderSelectionBar(): void {
+    const count = this.selectedPaths.size;
+    if (count === 0) {
+      this.selectionBarEl.classList.add("is-hidden");
+      return;
+    }
+    this.selectionBarEl.classList.remove("is-hidden");
+    this.selectionCountEl.textContent = `${count} selected`;
+  }
+
+  expandDir(dirPath: string): void {
+    const clean = dirPath.replace(/^\/+|\/+$/g, "");
+    if (!clean) return;
+    const parts = clean.split("/");
+    let acc = "";
+    let changed = false;
+    for (const part of parts) {
+      acc = acc ? `${acc}/${part}` : part;
+      if (!this.expandedDirs.has(acc)) {
+        this.expandedDirs.add(acc);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.saveExpandedDirs();
+      this.renderTree();
+    }
+  }
+
+  setActivePath(path: string, expandAncestors = true): void {
     this.activePath = path;
-    // Auto-expand ancestor folders so active note is always visible in tree
-    if (path.includes("/")) {
+    // Auto-expand ancestor folders when opening a note so it is visible in the tree
+    if (expandAncestors && path.includes("/")) {
       const parts = path.split("/");
       let acc = "";
       let changed = false;
@@ -371,6 +575,9 @@ export class Sidebar {
 
   private renderTree(): void {
     this.treeContainer.innerHTML = "";
+    this.dirRowEls.clear();
+    this.visibleItems = [];
+    this.renderSelectionBar();
     if (this.tree.length === 0) {
       const empty = document.createElement("div");
       empty.className = "sidebar-empty";
@@ -381,6 +588,9 @@ export class Sidebar {
     const frag = document.createDocumentFragment();
     this.renderTreeNodes(this.tree, 0, frag);
     this.treeContainer.appendChild(frag);
+    if (this.activeDropDir !== null) {
+      this.applyDropIndicator(this.activeDropDir);
+    }
   }
 
   private renderTreeNodes(nodes: TreeNode[], depth: number, target: DocumentFragment): void {
@@ -389,9 +599,21 @@ export class Sidebar {
       const isDir = node.type === "dir";
       const isExpanded = isDir && this.expandedDirs.has(node.path);
       const isActive = !isDir && node.path === this.activePath;
+      const isSelected = this.selectedPaths.has(node.path);
 
-      row.className = `tree-row${isDir ? " is-dir" : " is-file"}${isActive ? " is-active" : ""}`;
+      this.visibleItems.push({ path: node.path, isDir });
+
+      row.className = `tree-row${isDir ? " is-dir" : " is-file"}${isActive ? " is-active" : ""}${isSelected ? " is-selected" : ""}`;
+      if (this.draggedItems.some((d) => d.path === node.path)) {
+        row.classList.add("is-dragging");
+      }
+      row.dataset.path = node.path;
+      row.draggable = true;
       row.style.paddingLeft = `${10 + depth * 14}px`;
+      if (isDir) {
+        this.dirRowEls.set(node.path, row);
+      }
+      this.bindRowDragEvents(row, node, isDir);
 
       const mainBtn = document.createElement("button");
       mainBtn.type = "button";
@@ -412,7 +634,8 @@ export class Sidebar {
         label.textContent = node.name;
 
         mainBtn.append(chev, folderIcon, label);
-        mainBtn.addEventListener("click", () => {
+        mainBtn.addEventListener("click", (e) => {
+          if (this.handleSelectionClick(e, node.path)) return;
           if (this.expandedDirs.has(node.path)) {
             this.expandedDirs.delete(node.path);
           } else {
@@ -435,7 +658,8 @@ export class Sidebar {
           : node.name;
 
         mainBtn.append(iconSpan, label);
-        mainBtn.addEventListener("click", () => {
+        mainBtn.addEventListener("click", (e) => {
+          if (this.handleSelectionClick(e, node.path)) return;
           if (node.name.toLowerCase().endsWith(".md")) {
             this.cb.onOpenNote(node.path);
           } else {
@@ -447,13 +671,20 @@ export class Sidebar {
       const rowActions = document.createElement("div");
       rowActions.className = "tree-row-actions";
       if (isDir) {
-        rowActions.appendChild(
+        rowActions.append(
           this.makeMiniBtn(icons.plus, "New note in folder", () => this.cb.onNewNote(node.path)),
+          this.makeMiniBtn(icons.folderPlus, "New subfolder", () => this.cb.onNewFolder(node.path)),
         );
       }
       rowActions.append(
         this.makeMiniBtn(icons.edit, "Rename", () => this.cb.onRename(node.path, isDir)),
-        this.makeMiniBtn(icons.trash, "Move to .trash", () => this.cb.onDelete(node.path, isDir)),
+        this.makeMiniBtn(icons.trash, "Move to .trash", () => {
+          if (this.selectedPaths.has(node.path) && this.selectedPaths.size > 1) {
+            this.cb.onDeleteMany(deduplicateSelection(this.getSelectedItems()));
+          } else {
+            this.cb.onDelete(node.path, isDir);
+          }
+        }),
       );
 
       row.append(mainBtn, rowActions);
@@ -463,6 +694,247 @@ export class Sidebar {
         this.renderTreeNodes(node.children, depth + 1, target);
       }
     }
+  }
+
+  private handleSelectionClick(e: MouseEvent, path: string): boolean {
+    if (e.metaKey || e.ctrlKey) {
+      e.preventDefault();
+      if (
+        this.selectedPaths.size === 0 &&
+        this.activePath &&
+        this.activePath !== path &&
+        this.nodeTypeByPath.has(this.activePath)
+      ) {
+        this.selectedPaths.add(this.activePath);
+      }
+      if (this.selectedPaths.has(path)) {
+        this.selectedPaths.delete(path);
+      } else {
+        this.selectedPaths.add(path);
+      }
+      this.selectionAnchorPath = path;
+      this.renderTree();
+      return true;
+    }
+
+    if (e.shiftKey) {
+      e.preventDefault();
+      const anchor = this.selectionAnchorPath || this.activePath;
+      const anchorIdx = anchor ? this.visibleItems.findIndex((item) => item.path === anchor) : -1;
+      const targetIdx = this.visibleItems.findIndex((item) => item.path === path);
+      if (anchorIdx !== -1 && targetIdx !== -1) {
+        const start = Math.min(anchorIdx, targetIdx);
+        const end = Math.max(anchorIdx, targetIdx);
+        this.selectedPaths.clear();
+        for (let i = start; i <= end; i++) {
+          this.selectedPaths.add(this.visibleItems[i].path);
+        }
+      } else {
+        this.selectedPaths.add(path);
+        this.selectionAnchorPath = path;
+      }
+      this.renderTree();
+      return true;
+    }
+
+    // Plain click clears any multi-selection and updates range anchor
+    if (this.selectedPaths.size > 0) {
+      this.clearSelection(false);
+    }
+    this.selectionAnchorPath = path;
+    return false;
+  }
+
+  private bindRootDropEvents(): void {
+    this.treeContainer.addEventListener("dragover", (e) => {
+      const dragged = this.readDraggedItems(e);
+      if (dragged.length === 0) return;
+      const plan = planBulkMove(dragged, this.rootDir);
+      if (plan.length === 0) {
+        this.clearDropIndicator();
+        return;
+      }
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      this.setDropIndicator(this.rootDir);
+      this.clearHoverExpandTimer();
+    });
+
+    this.treeContainer.addEventListener("dragleave", (e) => {
+      const related = e.relatedTarget as Node | null;
+      if (!related || !this.treeContainer.contains(related)) {
+        this.clearDropIndicator();
+        this.clearHoverExpandTimer();
+      }
+    });
+
+    this.treeContainer.addEventListener("drop", (e) => {
+      const dragged = this.readDraggedItems(e);
+      if (dragged.length === 0) return;
+      const plan = planBulkMove(dragged, this.rootDir);
+      e.preventDefault();
+      this.clearDragState();
+      if (plan.length > 0) {
+        this.clearSelection();
+        void this.cb.onMove(plan);
+      }
+    });
+  }
+
+  private bindRowDragEvents(row: HTMLElement, node: TreeNode, isDir: boolean): void {
+    row.addEventListener("dragstart", (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".tree-row-actions")) {
+        e.preventDefault();
+        return;
+      }
+      if (this.selectedPaths.has(node.path) && this.selectedPaths.size > 1) {
+        this.draggedItems = this.getSelectedItems();
+        const draggedSet = new Set(this.draggedItems.map((i) => i.path));
+        this.treeContainer.querySelectorAll<HTMLElement>(".tree-row").forEach((el) => {
+          if (el.dataset.path && draggedSet.has(el.dataset.path)) {
+            el.classList.add("is-dragging");
+          }
+        });
+      } else {
+        this.draggedItems = [{ path: node.path, isDir }];
+        row.classList.add("is-dragging");
+      }
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData(DRAG_MIME, JSON.stringify(this.draggedItems));
+        e.dataTransfer.setData("text/plain", this.draggedItems.map((i) => i.path).join("\n"));
+      }
+    });
+
+    row.addEventListener("dragend", () => {
+      this.clearDragState();
+    });
+
+    row.addEventListener("dragover", (e) => {
+      const dragged = this.readDraggedItems(e);
+      if (dragged.length === 0) return;
+      const targetDir = isDir ? node.path : parentDir(node.path);
+      const plan = planBulkMove(dragged, targetDir);
+      if (plan.length === 0) {
+        this.clearDropIndicator();
+        this.clearHoverExpandTimer();
+        e.stopPropagation();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      this.setDropIndicator(targetDir);
+
+      if (isDir && !this.expandedDirs.has(node.path)) {
+        this.scheduleHoverExpand(node.path);
+      } else {
+        this.clearHoverExpandTimer();
+      }
+    });
+
+    row.addEventListener("drop", (e) => {
+      const dragged = this.readDraggedItems(e);
+      if (dragged.length === 0) return;
+      const targetDir = isDir ? node.path : parentDir(node.path);
+      const plan = planBulkMove(dragged, targetDir);
+      e.preventDefault();
+      e.stopPropagation();
+      this.clearDragState();
+      if (plan.length > 0) {
+        this.clearSelection();
+        void this.cb.onMove(plan);
+      }
+    });
+  }
+
+  private readDraggedItems(e: DragEvent): TreeSelectionItem[] {
+    if (this.draggedItems.length > 0) return this.draggedItems;
+    const raw = e.dataTransfer?.getData(DRAG_MIME);
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.filter(
+          (item): item is TreeSelectionItem =>
+            typeof item === "object" &&
+            item !== null &&
+            typeof (item as TreeSelectionItem).path === "string" &&
+            typeof (item as TreeSelectionItem).isDir === "boolean",
+        );
+      }
+    } catch {
+      // Ignore malformed payload
+    }
+    return [];
+  }
+
+  private setDropIndicator(targetDir: string): void {
+    if (this.activeDropDir === targetDir) return;
+    this.clearDropIndicator();
+    this.activeDropDir = targetDir;
+    this.applyDropIndicator(targetDir);
+  }
+
+  private applyDropIndicator(targetDir: string): void {
+    if (targetDir === this.rootDir) {
+      this.treeContainer.classList.add("is-root-drop-target");
+      return;
+    }
+    const dirRow = this.dirRowEls.get(targetDir);
+    if (dirRow) {
+      dirRow.classList.add("is-drop-target");
+    } else {
+      this.treeContainer.classList.add("is-root-drop-target");
+    }
+  }
+
+  private clearDropIndicator(): void {
+    this.activeDropDir = null;
+    this.treeContainer.classList.remove("is-root-drop-target");
+    for (const el of this.dirRowEls.values()) {
+      el.classList.remove("is-drop-target");
+    }
+  }
+
+  private scheduleHoverExpand(dirPath: string): void {
+    if (this.hoverExpandPath === dirPath && this.hoverExpandTimer !== null) return;
+    this.clearHoverExpandTimer();
+    this.hoverExpandPath = dirPath;
+    this.hoverExpandTimer = window.setTimeout(() => {
+      this.hoverExpandTimer = null;
+      this.hoverExpandPath = "";
+      if (this.draggedItems.length > 0 && !this.expandedDirs.has(dirPath)) {
+        this.expandedDirs.add(dirPath);
+        this.dragAutoExpanded.add(dirPath);
+        this.renderTree();
+      }
+    }, AUTO_EXPAND_DELAY_MS);
+  }
+
+  private clearHoverExpandTimer(): void {
+    if (this.hoverExpandTimer !== null) {
+      window.clearTimeout(this.hoverExpandTimer);
+      this.hoverExpandTimer = null;
+    }
+    this.hoverExpandPath = "";
+  }
+
+  private clearDragState(): void {
+    this.draggedItems = [];
+    this.clearDropIndicator();
+    this.clearHoverExpandTimer();
+    if (this.dragAutoExpanded.size > 0) {
+      for (const dir of this.dragAutoExpanded) {
+        this.expandedDirs.delete(dir);
+      }
+      this.dragAutoExpanded.clear();
+      this.renderTree();
+    }
+    this.treeContainer.querySelectorAll(".tree-row.is-dragging").forEach((el) => {
+      el.classList.remove("is-dragging");
+    });
   }
 
   private renderTagChip(): void {
