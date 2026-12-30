@@ -10,6 +10,7 @@ import {
   detectMacPlatform,
   formatHotkey,
   hotkeyFromKeyboardEvent,
+  hotkeysChanged,
   type HotkeyCommandId,
   type ResolvedHotkeys,
 } from "../hotkeys";
@@ -165,9 +166,10 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       option.textContent = cfg.vault === "" ? `${cfg.label} (root)` : cfg.label;
       vaultSelect.appendChild(option);
     }
-    vaultSelect.value = opts.configs.some((c) => c.vault === opts.activeVault)
+    const initialActiveVault = opts.configs.some((c) => c.vault === opts.activeVault)
       ? opts.activeVault
       : (opts.configs[0]?.vault ?? "");
+    vaultSelect.value = initialActiveVault;
 
     const vaultHint = document.createElement("p");
     vaultHint.className = "settings-hint";
@@ -260,11 +262,14 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
 
     // --- Tab 3: Shortcuts ---
     const isMac = detectMacPlatform();
-    const draftHotkeys: ResolvedHotkeys = opts.hotkeys
+    const initialHotkeys: ResolvedHotkeys = opts.hotkeys
       ? (Object.fromEntries(
           HOTKEY_COMMANDS.map((def) => [def.id, cloneBindings(opts.hotkeys![def.id] ?? [])]),
         ) as ResolvedHotkeys)
       : defaultHotkeys();
+    const draftHotkeys: ResolvedHotkeys = Object.fromEntries(
+      HOTKEY_COMMANDS.map((def) => [def.id, cloneBindings(initialHotkeys[def.id])]),
+    ) as ResolvedHotkeys;
 
     const shortcutsPanel = document.createElement("div");
     shortcutsPanel.className = "settings-panel is-hidden";
@@ -376,6 +381,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     saveBtn.type = "submit";
     saveBtn.className = "btn btn-primary";
     saveBtn.textContent = "Save";
+    saveBtn.disabled = true;
 
     actions.append(cancelBtn, saveBtn);
     footer.append(errorEl, actions);
@@ -397,6 +403,36 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
         hasCustomConfig: false,
       };
 
+    let saving = false;
+
+    const hasChanges = (): boolean => {
+      if (vaultSelect.value !== initialActiveVault) return true;
+
+      const cfg = getSelectedConfig();
+      const { folder, format } = splitDailyNotePath(pathInput.value);
+      const normFolder = folder.trim().replace(/^\/+|\/+$/g, "");
+      const normFormat = format.trim() || "YYYY-MM-DD";
+      const normTemplate = templateInput.value.trim().replace(/^\/+/, "");
+
+      const origFolder = cfg.folder.trim().replace(/^\/+|\/+$/g, "");
+      const origFormat = cfg.format.trim() || "YYYY-MM-DD";
+      const origTemplate = cfg.template.trim().replace(/^\/+/, "");
+
+      if (normFolder !== origFolder || normFormat !== origFormat || normTemplate !== origTemplate) {
+        return true;
+      }
+
+      if (!opts.hideVimOption && vimToggle.input.checked !== opts.vimMode) return true;
+      if (lineNumToggle.input.checked !== opts.showLineNumber) return true;
+      if (!opts.hideVimOption && hotkeysChanged(initialHotkeys, draftHotkeys)) return true;
+
+      return false;
+    };
+
+    const syncSaveButton = () => {
+      saveBtn.disabled = saving || !hasChanges();
+    };
+
     const updatePreview = () => {
       const base = getSelectedConfig();
       const { folder, format } = splitDailyNotePath(pathInput.value);
@@ -407,6 +443,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
         template: templateInput.value.trim().replace(/^\/+/, ""),
       };
       previewPath.textContent = previewDailyNotePath(draft, now);
+      syncSaveButton();
     };
 
     const loadVaultFields = () => {
@@ -422,10 +459,12 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     vaultSelect.addEventListener("change", loadVaultFields);
     pathInput.addEventListener("input", updatePreview);
     templateInput.addEventListener("input", updatePreview);
+    vimToggle.input.addEventListener("change", syncSaveButton);
+    lineNumToggle.input.addEventListener("change", syncSaveButton);
+    resetHotkeysBtn.addEventListener("click", syncSaveButton);
     loadVaultFields();
 
     const unbindViewport = bindVisualViewport(backdrop);
-    let saving = false;
 
     const finish = (saved: boolean) => {
       unbindViewport();
@@ -447,6 +486,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
           draftHotkeys[recordingCmd] = [];
           recordingCmd = null;
           renderHotkeyPills();
+          syncSaveButton();
           return;
         }
         const recorded = hotkeyFromKeyboardEvent(e, isMac);
@@ -454,6 +494,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
           draftHotkeys[recordingCmd] = [recorded];
           recordingCmd = null;
           renderHotkeyPills();
+          syncSaveButton();
         }
         return;
       }
@@ -480,7 +521,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
 
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (saving) return;
+      if (saving || !hasChanges()) return;
       saving = true;
       saveBtn.disabled = true;
       saveBtn.textContent = "Saving…";
@@ -501,8 +542,8 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
         finish(true);
       } catch (err) {
         saving = false;
-        saveBtn.disabled = false;
         saveBtn.textContent = "Save";
+        syncSaveButton();
         errorEl.textContent = err instanceof Error ? err.message : "Failed to save settings";
         errorEl.classList.remove("is-hidden");
       }
