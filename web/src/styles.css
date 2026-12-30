@@ -500,6 +500,33 @@ button {
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px 5px 12px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.selection-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.selection-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.selection-clear-btn {
+  width: 24px;
+  height: 24px;
+}
+
 .file-tree,
 .search-results,
 .tags-list {
@@ -536,6 +563,16 @@ button {
 
 .tree-row.is-active {
   background: var(--accent-soft);
+}
+
+.tree-row.is-selected {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.tree-row.is-selected .tree-label {
+  color: var(--text-primary);
+  font-weight: 500;
 }
 
 .tree-row.is-dragging {

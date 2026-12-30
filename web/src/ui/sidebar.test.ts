@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TreeNode } from "../types";
-import { Sidebar, computeMoveDestination, type SidebarCallbacks } from "./sidebar";
+import {
+  Sidebar,
+  computeMoveDestination,
+  deduplicateSelection,
+  planBulkMove,
+  type SidebarCallbacks,
+} from "./sidebar";
 
 function makeCallbacks(overrides: Partial<SidebarCallbacks> = {}): SidebarCallbacks {
   return {
@@ -13,6 +19,7 @@ function makeCallbacks(overrides: Partial<SidebarCallbacks> = {}): SidebarCallba
     onRename: vi.fn(),
     onMove: vi.fn(),
     onDelete: vi.fn(),
+    onDeleteMany: vi.fn(),
     onRefresh: vi.fn(),
     onToggleTheme: vi.fn(),
     onGitPull: vi.fn().mockResolvedValue(undefined),
@@ -58,8 +65,66 @@ describe("computeMoveDestination", () => {
   });
 });
 
-describe("Sidebar drag-and-drop moves", () => {
+describe("deduplicateSelection & planBulkMove", () => {
+  it("drops children whose parent folder is also selected", () => {
+    expect(
+      deduplicateSelection([
+        { path: "Projects", isDir: true },
+        { path: "Projects/plan.md", isDir: false },
+        { path: "README.md", isDir: false },
+      ]),
+    ).toEqual([
+      { path: "Projects", isDir: true },
+      { path: "README.md", isDir: false },
+    ]);
+  });
+
+  it("plans bulk moves and rejects colliding basenames or folder cycles", () => {
+    expect(
+      planBulkMove(
+        [
+          { path: "a.md", isDir: false },
+          { path: "b.md", isDir: false },
+        ],
+        "Archive",
+      ),
+    ).toEqual([
+      { fromPath: "a.md", toPath: "Archive/a.md", isDir: false },
+      { fromPath: "b.md", toPath: "Archive/b.md", isDir: false },
+    ]);
+
+    // Same basename from two folders collides in target
+    expect(
+      planBulkMove(
+        [
+          { path: "One/note.md", isDir: false },
+          { path: "Two/note.md", isDir: false },
+        ],
+        "Dest",
+      ),
+    ).toEqual([]);
+
+    // Any folder moving into its own descendant cancels the batch
+    expect(
+      planBulkMove(
+        [
+          { path: "Projects", isDir: true },
+          { path: "README.md", isDir: false },
+        ],
+        "Projects/Sub",
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("Sidebar drag-and-drop & multi-select", () => {
   const tree: TreeNode[] = [
+    {
+      name: "Archive",
+      path: "Archive",
+      type: "dir",
+      children: [],
+    },
     {
       name: "Projects",
       path: "Projects",
@@ -69,7 +134,9 @@ describe("Sidebar drag-and-drop moves", () => {
         { name: "plan.md", path: "Projects/plan.md", type: "file" },
       ],
     },
-    { name: "README.md", path: "README.md", type: "file" },
+    { name: "alpha.md", path: "alpha.md", type: "file" },
+    { name: "beta.md", path: "beta.md", type: "file" },
+    { name: "gamma.md", path: "gamma.md", type: "file" },
   ];
 
   let root: HTMLElement;
@@ -84,12 +151,12 @@ describe("Sidebar drag-and-drop moves", () => {
     document.body.innerHTML = "";
   });
 
-  it("moves a root file into a folder and auto-expands the target folder", () => {
+  it("moves a single root file into a folder and auto-expands the target folder", () => {
     const onMove = vi.fn();
     const sidebar = new Sidebar(root, makeCallbacks({ onMove }));
     sidebar.setTree(tree);
 
-    const fileRow = root.querySelector<HTMLElement>('.tree-row[data-path="README.md"]')!;
+    const fileRow = root.querySelector<HTMLElement>('.tree-row[data-path="alpha.md"]')!;
     const dirRow = root.querySelector<HTMLElement>('.tree-row[data-path="Projects"]')!;
     const dt: Record<string, string> = {};
 
@@ -102,8 +169,9 @@ describe("Sidebar drag-and-drop moves", () => {
     expect(dirRow.classList.contains("is-drop-target")).toBe(true);
 
     dirRow.dispatchEvent(makeDragEvent("drop", dt));
-    expect(onMove).toHaveBeenCalledWith("README.md", "Projects/README.md", false);
-    // Target folder auto-expanded so children are rendered
+    expect(onMove).toHaveBeenCalledWith([
+      { fromPath: "alpha.md", toPath: "Projects/alpha.md", isDir: false },
+    ]);
     expect(root.querySelector('.tree-row[data-path="Projects/plan.md"]')).not.toBeNull();
   });
 
@@ -124,7 +192,9 @@ describe("Sidebar drag-and-drop moves", () => {
     expect(fileTree.classList.contains("is-root-drop-target")).toBe(true);
 
     fileTree.dispatchEvent(makeDragEvent("drop", dt));
-    expect(onMove).toHaveBeenCalledWith("Projects/plan.md", "plan.md", false);
+    expect(onMove).toHaveBeenCalledWith([
+      { fromPath: "Projects/plan.md", toPath: "plan.md", isDir: false },
+    ]);
   });
 
   it("drops into a file's parent folder and blocks dropping a folder into its descendant", () => {
@@ -133,19 +203,19 @@ describe("Sidebar drag-and-drop moves", () => {
     sidebar.expandDir("Projects");
     sidebar.setTree(tree);
 
-    // Drag README.md onto Projects/plan.md -> targets Projects
-    const readmeRow = root.querySelector<HTMLElement>('.tree-row[data-path="README.md"]')!;
+    const alphaRow = root.querySelector<HTMLElement>('.tree-row[data-path="alpha.md"]')!;
     const planRow = root.querySelector<HTMLElement>('.tree-row[data-path="Projects/plan.md"]')!;
     const projectsRow = root.querySelector<HTMLElement>('.tree-row[data-path="Projects"]')!;
     const dt1: Record<string, string> = {};
 
-    readmeRow.dispatchEvent(makeDragEvent("dragstart", dt1));
+    alphaRow.dispatchEvent(makeDragEvent("dragstart", dt1));
     planRow.dispatchEvent(makeDragEvent("dragover", dt1));
     expect(projectsRow.classList.contains("is-drop-target")).toBe(true);
     planRow.dispatchEvent(makeDragEvent("drop", dt1));
-    expect(onMove).toHaveBeenCalledWith("README.md", "Projects/README.md", false);
+    expect(onMove).toHaveBeenCalledWith([
+      { fromPath: "alpha.md", toPath: "Projects/alpha.md", isDir: false },
+    ]);
 
-    // Drag Projects onto Projects/Sub -> blocked
     onMove.mockClear();
     const subRow = root.querySelector<HTMLElement>('.tree-row[data-path="Projects/Sub"]')!;
     const dt2: Record<string, string> = {};
@@ -180,7 +250,66 @@ describe("Sidebar drag-and-drop moves", () => {
     noteRow.dispatchEvent(makeDragEvent("dragstart", dt));
     fileTree.dispatchEvent(makeDragEvent("dragover", dt));
     fileTree.dispatchEvent(makeDragEvent("drop", dt));
-    expect(onMove).toHaveBeenCalledWith("Work/Sub/note.md", "Work/note.md", false);
+    expect(onMove).toHaveBeenCalledWith([
+      { fromPath: "Work/Sub/note.md", toPath: "Work/note.md", isDir: false },
+    ]);
+  });
+
+  it("supports Shift+click range select and bulk drag-and-drop move", () => {
+    const onMove = vi.fn();
+    const onOpenNote = vi.fn();
+    const sidebar = new Sidebar(root, makeCallbacks({ onMove, onOpenNote }));
+    sidebar.setTree(tree);
+
+    // Click alpha.md (sets anchor), then Shift+click gamma.md -> selects alpha, beta, gamma
+    root.querySelector<HTMLButtonElement>('.tree-row[data-path="alpha.md"] .tree-row-main')!.click();
+    expect(onOpenNote).toHaveBeenCalledWith("alpha.md");
+
+    root
+      .querySelector<HTMLButtonElement>('.tree-row[data-path="gamma.md"] .tree-row-main')!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }));
+
+    expect(root.querySelector(".selection-count")?.textContent).toBe("3 selected");
+    expect(root.querySelectorAll(".tree-row.is-selected").length).toBe(3);
+
+    // Drag beta.md onto Archive -> moves all 3 selected notes together
+    const betaRow = root.querySelector<HTMLElement>('.tree-row[data-path="beta.md"]')!;
+    const archiveRow = root.querySelector<HTMLElement>('.tree-row[data-path="Archive"]')!;
+    const dt: Record<string, string> = {};
+
+    betaRow.dispatchEvent(makeDragEvent("dragstart", dt));
+    expect(root.querySelectorAll(".tree-row.is-dragging").length).toBe(3);
+
+    archiveRow.dispatchEvent(makeDragEvent("dragover", dt));
+    archiveRow.dispatchEvent(makeDragEvent("drop", dt));
+
+    expect(onMove).toHaveBeenCalledWith([
+      { fromPath: "alpha.md", toPath: "Archive/alpha.md", isDir: false },
+      { fromPath: "beta.md", toPath: "Archive/beta.md", isDir: false },
+      { fromPath: "gamma.md", toPath: "Archive/gamma.md", isDir: false },
+    ]);
+    expect(sidebar.hasSelection()).toBe(false);
+  });
+
+  it("supports Cmd/Ctrl+click toggle select and bulk delete via selection bar", () => {
+    const onDeleteMany = vi.fn();
+    const sidebar = new Sidebar(root, makeCallbacks({ onDeleteMany }));
+    sidebar.setTree(tree);
+
+    root
+      .querySelector<HTMLButtonElement>('.tree-row[data-path="alpha.md"] .tree-row-main')!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+    root
+      .querySelector<HTMLButtonElement>('.tree-row[data-path="gamma.md"] .tree-row-main')!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true }));
+
+    expect(root.querySelector(".selection-count")?.textContent).toBe("2 selected");
+
+    root.querySelector<HTMLButtonElement>(".selection-bar .btn-danger")!.click();
+    expect(onDeleteMany).toHaveBeenCalledWith([
+      { path: "alpha.md", isDir: false },
+      { path: "gamma.md", isDir: false },
+    ]);
   });
 
   it("exposes a New subfolder button on folder rows", () => {

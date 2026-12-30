@@ -40,7 +40,7 @@ import {
   type QuickSwitcherAction,
 } from "./ui/modal";
 import { PreviewPane } from "./ui/preview";
-import { Sidebar } from "./ui/sidebar";
+import { Sidebar, type PlannedMove, type TreeSelectionItem } from "./ui/sidebar";
 import { showToast } from "./ui/toast";
 
 const STORAGE_THEME = "glowink.theme";
@@ -153,6 +153,19 @@ function hasPathInTree(nodes: TreeNode[], target: string): boolean {
     if (node.children && hasPathInTree(node.children, target)) return true;
   }
   return false;
+}
+
+function remapMovedPath(
+  path: string,
+  moves: Array<{ fromPath: string; toPath: string; isDir: boolean }>,
+): string | null {
+  for (const m of moves) {
+    if (path === m.fromPath) return m.toPath;
+    if (m.isDir && path.startsWith(`${m.fromPath}/`)) {
+      return `${m.toPath}${path.slice(m.fromPath.length)}`;
+    }
+  }
+  return null;
 }
 
 export class VaultApp {
@@ -405,9 +418,9 @@ export class VaultApp {
       onNewNote: (folder) => void this.promptNewNote(folder ?? (this.activeVault || undefined)),
       onNewFolder: (folder) => void this.promptNewFolder(folder ?? (this.activeVault || undefined)),
       onRename: (path, isDir) => void this.promptRename(path, isDir),
-      onMove: (fromPath, toPath, isDir) =>
-        this.moveItem(fromPath, toPath, isDir, this.config.alwaysUpdateLinks, "Moved"),
+      onMove: (moves) => this.moveItems(moves, this.config.alwaysUpdateLinks, "Moved"),
       onDelete: (path, isDir) => void this.promptDelete(path, isDir),
+      onDeleteMany: (items) => void this.promptDeleteMany(items),
       onRefresh: () => void this.refreshAll(),
       onToggleTheme: () => this.toggleTheme(),
       onGitPull: () => this.handleGitPull(),
@@ -1630,20 +1643,23 @@ export class VaultApp {
     const toPath = res.value.replace(/^\/+/, "");
     if (!toPath || toPath === fromPath) return;
 
-    await this.moveItem(fromPath, toPath, isDir, res.checked, "Renamed");
+    await this.moveItems([{ fromPath, toPath, isDir }], res.checked, "Renamed");
   }
 
-  private async moveItem(
-    fromPath: string,
-    toPath: string,
-    isDir: boolean,
+  private async moveItems(
+    moves: PlannedMove[],
     updateLinks: boolean,
     verb: "Renamed" | "Moved",
   ): Promise<void> {
+    if (moves.length === 0) return;
+
     const affectsOpenNote =
       this.currentNote !== null &&
-      (this.currentNote.path === fromPath ||
-        (isDir && this.currentNote.path.startsWith(`${fromPath}/`)));
+      moves.some(
+        (m) =>
+          this.currentNote!.path === m.fromPath ||
+          (m.isDir && this.currentNote!.path.startsWith(`${m.fromPath}/`)),
+      );
 
     if (affectsOpenNote) {
       if (this.saveState === "conflict") {
@@ -1656,55 +1672,144 @@ export class VaultApp {
       }
     }
 
-    try {
-      const result = await api.renameNote(fromPath, toPath, updateLinks);
-      const updatedCount = (result.updatedFiles ?? []).length;
-      const linkMsg =
-        updatedCount > 0
-          ? ` (updated links in ${updatedCount} ${updatedCount === 1 ? "note" : "notes"})`
-          : "";
-      showToast(`${verb} to ${result.to}${linkMsg}`, "success", 4500);
+    const succeeded: Array<{ fromPath: string; toPath: string; isDir: boolean }> = [];
+    const updatedFiles = new Set<string>();
+    const errors: string[] = [];
 
-      // Keep stored lastNote aligned with moved file/folder
+    for (const m of moves) {
       try {
-        const lastNote = window.localStorage.getItem(STORAGE_LAST_NOTE);
-        if (lastNote === fromPath) {
-          window.localStorage.setItem(STORAGE_LAST_NOTE, result.to);
-        } else if (isDir && lastNote && lastNote.startsWith(`${fromPath}/`)) {
-          window.localStorage.setItem(
-            STORAGE_LAST_NOTE,
-            `${result.to}${lastNote.slice(fromPath.length)}`,
-          );
+        const result = await api.renameNote(m.fromPath, m.toPath, updateLinks);
+        succeeded.push({ fromPath: m.fromPath, toPath: result.to, isDir: m.isDir });
+        for (const f of result.updatedFiles ?? []) {
+          updatedFiles.add(f);
         }
-      } catch {
-        // Ignore storage errors
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : `${verb} failed`;
+        errors.push(`${m.fromPath}: ${msg}`);
       }
+    }
 
-      this.preview.invalidateEmbedCache();
-      await this.refreshVaultData();
+    if (succeeded.length === 0) {
+      showToast(errors[0] || `${verb} failed`, "error");
+      return;
+    }
 
-      if (this.currentNote) {
-        if (this.currentNote.path === fromPath) {
-          await this.openNote(result.to);
-        } else if (isDir && this.currentNote.path.startsWith(`${fromPath}/`)) {
-          const nextPath = `${result.to}${this.currentNote.path.slice(fromPath.length)}`;
-          await this.openNote(nextPath);
-        } else if (result.updatedFiles?.includes(this.currentNote.path)) {
-          await this.openNote(this.currentNote.path, { pushHistory: false });
+    const linkMsg =
+      updatedFiles.size > 0
+        ? ` (updated links in ${updatedFiles.size} ${updatedFiles.size === 1 ? "note" : "notes"})`
+        : "";
+    if (succeeded.length === 1 && errors.length === 0) {
+      showToast(`${verb} to ${succeeded[0].toPath}${linkMsg}`, "success", 4500);
+    } else if (errors.length === 0) {
+      const destDir = succeeded[0].toPath.includes("/")
+        ? succeeded[0].toPath.slice(0, succeeded[0].toPath.lastIndexOf("/"))
+        : "vault root";
+      showToast(`${verb} ${succeeded.length} items to ${destDir}${linkMsg}`, "success", 4500);
+    } else {
+      showToast(
+        `${verb} ${succeeded.length} of ${moves.length} items (${errors.length} failed: ${errors[0]})`,
+        "error",
+        5500,
+      );
+    }
+
+    // Keep stored lastNote aligned with any moved file/folder
+    try {
+      const lastNote = window.localStorage.getItem(STORAGE_LAST_NOTE);
+      if (lastNote) {
+        const mapped = remapMovedPath(lastNote, succeeded);
+        if (mapped && mapped !== lastNote) {
+          window.localStorage.setItem(STORAGE_LAST_NOTE, mapped);
         }
-      } else if (this.currentAssetPath) {
-        if (this.currentAssetPath === fromPath) {
-          this.openAsset(result.to);
-        } else if (isDir && this.currentAssetPath.startsWith(`${fromPath}/`)) {
-          this.openAsset(`${result.to}${this.currentAssetPath.slice(fromPath.length)}`);
-        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    this.preview.invalidateEmbedCache();
+    await this.refreshVaultData();
+
+    if (this.currentNote) {
+      const mapped = remapMovedPath(this.currentNote.path, succeeded);
+      if (mapped && mapped !== this.currentNote.path) {
+        await this.openNote(mapped);
+      } else if (updatedFiles.has(this.currentNote.path)) {
+        await this.openNote(this.currentNote.path, { pushHistory: false });
+      }
+    } else if (this.currentAssetPath) {
+      const mapped = remapMovedPath(this.currentAssetPath, succeeded);
+      if (mapped && mapped !== this.currentAssetPath) {
+        this.openAsset(mapped);
+      }
+    } else {
+      this.renderWelcome();
+    }
+    void this.refreshGitStatus();
+  }
+
+  private async promptDeleteMany(items: TreeSelectionItem[]): Promise<void> {
+    if (items.length === 0) return;
+    if (items.length === 1) {
+      await this.promptDelete(items[0].path, items[0].isDir);
+      return;
+    }
+
+    const preview = items.slice(0, 5).map((i) => `"${i.path}"`).join(", ");
+    const more = items.length > 5 ? `, and ${items.length - 5} more` : "";
+    const ok = await openConfirmDialog({
+      title: `Move ${items.length} items to .trash?`,
+      message: `${preview}${more} will be moved safely to .trash/ inside your vault (nothing is permanently destroyed).`,
+      confirmText: `Move ${items.length} to .trash`,
+      danger: true,
+    });
+    if (!ok) return;
+
+    const deleted: TreeSelectionItem[] = [];
+    const errors: string[] = [];
+    for (const item of items) {
+      try {
+        await api.deleteNote(item.path);
+        deleted.push(item);
+      } catch (err) {
+        errors.push(`${item.path}: ${err instanceof Error ? err.message : "Delete failed"}`);
+      }
+    }
+
+    this.sidebar.clearSelection();
+    if (deleted.length === 0) {
+      showToast(errors[0] || "Delete failed", "error");
+      return;
+    }
+
+    if (errors.length === 0) {
+      showToast(`Moved ${deleted.length} items to .trash`, "info", 4000);
+    } else {
+      showToast(
+        `Moved ${deleted.length} of ${items.length} items to .trash (${errors.length} failed)`,
+        "error",
+        5000,
+      );
+    }
+
+    this.preview.invalidateEmbedCache();
+    await this.refreshVaultData();
+
+    const matchesDeleted = (target: string): boolean =>
+      deleted.some((d) => target === d.path || (d.isDir && target.startsWith(`${d.path}/`)));
+
+    if (this.currentNote && matchesDeleted(this.currentNote.path)) {
+      const fallback = firstMarkdownPath(this.tree);
+      if (fallback) {
+        await this.openNote(fallback);
       } else {
         this.renderWelcome();
       }
-      void this.refreshGitStatus();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : `${verb} failed`, "error");
+    } else if (this.currentAssetPath && matchesDeleted(this.currentAssetPath)) {
+      this.renderWelcome();
+    } else if (!this.currentNote && !this.currentAssetPath) {
+      this.renderWelcome();
     }
+    void this.refreshGitStatus();
   }
 
   private async promptDelete(path: string, isDir: boolean): Promise<void> {
@@ -2096,6 +2201,21 @@ export class VaultApp {
   }
 
   private handleGlobalKeydown(e: KeyboardEvent): void {
+    if (
+      e.key === "Escape" &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !this.editor.hasFocus() &&
+      !this.closeQuickSwitcher &&
+      !this.settingsOpen &&
+      this.sidebar.hasSelection()
+    ) {
+      e.preventDefault();
+      this.sidebar.clearSelection();
+      return;
+    }
+
     const mod = e.metaKey || e.ctrlKey;
     if (!mod) return;
     const key = e.key.toLowerCase();
