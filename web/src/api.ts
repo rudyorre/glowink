@@ -10,10 +10,12 @@ import type {
   GitPullResponse,
   GitStatusResponse,
   GitSyncResponse,
+  HotkeysMap,
   NoteResponse,
   RenameResponse,
   ResolveResponse,
   SaveDailyNoteConfigResponse,
+  SaveHotkeysResponse,
   SaveNoteResponse,
   SearchResponse,
   TagsResponse,
@@ -115,6 +117,10 @@ export const api = {
 
   getConfig(): Promise<VaultConfig> {
     return request<VaultConfig>("/api/config");
+  },
+
+  saveHotkeys(hotkeys: HotkeysMap): Promise<SaveHotkeysResponse> {
+    return request<SaveHotkeysResponse>("/api/hotkeys", jsonInit("PUT", { hotkeys }));
   },
 
   getChangelog(): Promise<ChangelogResponse> {

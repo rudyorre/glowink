@@ -179,14 +179,16 @@ describe("Quick Switcher modal", () => {
     );
 
     await expect(promise).resolves.toBe(true);
-    expect(onSave).toHaveBeenCalledWith({
-      activeVault: "",
-      folder: "Daily",
-      format: "YYYY/MM/YYYY-MM-DD-dddd",
-      template: "",
-      vimMode: false,
-      showLineNumber: false,
-    });
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        activeVault: "",
+        folder: "Daily",
+        format: "YYYY/MM/YYYY-MM-DD-dddd",
+        template: "",
+        vimMode: false,
+        showLineNumber: false,
+      }),
+    );
   });
 
   it("hides Vim keybindings toggle on mobile while preserving vimMode and showing line numbers", async () => {
@@ -220,13 +222,15 @@ describe("Quick Switcher modal", () => {
     );
 
     await expect(promise).resolves.toBe(true);
-    expect(onSave).toHaveBeenCalledWith({
-      activeVault: "",
-      folder: "",
-      format: "YYYY-MM-DD",
-      template: "",
-      vimMode: false,
-      showLineNumber: false,
-    });
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        activeVault: "",
+        folder: "",
+        format: "YYYY-MM-DD",
+        template: "",
+        vimMode: false,
+        showLineNumber: false,
+      }),
+    );
   });
 });

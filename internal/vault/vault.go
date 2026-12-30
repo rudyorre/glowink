@@ -67,6 +67,7 @@ type Config struct {
 	AccentColor       string            `json:"accentColor"`
 	Theme             string            `json:"theme"`
 	DailyNotes        []DailyNoteConfig `json:"dailyNotes"`
+	Hotkeys           HotkeysMap        `json:"hotkeys"`
 }
 
 var allowedAssetMIMEs = map[string]string{
@@ -553,6 +554,7 @@ func (v *Vault) ReadConfig() Config {
 	}
 
 	cfg.DailyNotes = v.DailyNoteConfigs()
+	cfg.Hotkeys = v.ReadHotkeys()
 	return cfg
 }
 

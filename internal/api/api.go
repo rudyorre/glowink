@@ -54,6 +54,7 @@ func New(v *vault.Vault, idx *index.Index, authMgr *auth.Manager, gitClient *git
 
 	// Vault Config & Tree
 	mux.HandleFunc("GET /api/config", s.handleConfig)
+	mux.HandleFunc("PUT /api/hotkeys", s.handlePutHotkeys)
 	mux.HandleFunc("GET /api/changelog", s.handleChangelog)
 	mux.HandleFunc("GET /api/tree", s.handleTree)
 
@@ -125,6 +126,29 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		GitEnabled: s.git != nil && s.git.Enabled(),
 		Version:    s.version,
 		RepoURL:    defaultRepoURL,
+	})
+}
+
+func (s *Server) handlePutHotkeys(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	var req struct {
+		Hotkeys vault.HotkeysMap `json:"hotkeys"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body", "bad_request")
+		return
+	}
+	if req.Hotkeys == nil {
+		writeError(w, http.StatusBadRequest, "hotkeys object is required", "bad_request")
+		return
+	}
+	saved, err := s.vault.SaveHotkeys(req.Hotkeys)
+	if err != nil {
+		writeVaultError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"hotkeys": saved,
 	})
 }
 
