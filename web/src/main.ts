@@ -42,7 +42,10 @@ import type {
   ViewMode,
 } from "./types";
 import { renderAuthView } from "./ui/auth";
+import { renderHomeView, releaseHref } from "./ui/home";
 import { InfoDrawer } from "./ui/info";
+
+export { releaseHref };
 import {
   openConfirmDialog,
   openPromptDialog,
@@ -96,38 +99,6 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function formatShortAge(iso: string): string {
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return "";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "just now";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDays = Math.floor(diffHr / 24);
-  if (diffDays < 7) return `${diffDays}d ago`;
-  return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-export function releaseHref(repoUrl: string, version: string): string {
-  const base = (repoUrl || "https://github.com/rudyorre/glowink").replace(/\/+$/, "");
-  const clean = version.trim().replace(/-dirty$/i, "");
-  const describeMatch = /^(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(\d+)-g([0-9a-f]{7,40})$/i.exec(clean);
-  if (describeMatch) {
-    const [, tag, , sha] = describeMatch;
-    return `${base}/compare/${encodeURIComponent(tag)}...${encodeURIComponent(sha)}`;
-  }
-  const shaMatch = /^([0-9a-f]{7,40})$/i.exec(clean);
-  if (shaMatch) {
-    return `${base}/commit/${encodeURIComponent(shaMatch[1])}`;
-  }
-  if (/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(clean)) {
-    return `${base}/releases/tag/${encodeURIComponent(clean)}`;
-  }
-  return `${base}/releases`;
 }
 
 function formatRelativeTime(iso: string): string {
@@ -1089,73 +1060,6 @@ export class VaultApp {
     return this.changelogPromise;
   }
 
-  private renderChangelogCard(card: HTMLElement, data: ChangelogResponse | null, loading = false): void {
-    card.innerHTML = "";
-    const repoUrl = data?.repoUrl || this.config.repoUrl || "https://github.com/rudyorre/glowink";
-
-    const header = document.createElement("div");
-    header.className = "home-section-head";
-    const title = document.createElement("h2");
-    title.textContent = "What's New";
-    const releasesLink = document.createElement("a");
-    releasesLink.className = "home-section-link";
-    releasesLink.href = `${repoUrl.replace(/\/+$/, "")}/releases`;
-    releasesLink.target = "_blank";
-    releasesLink.rel = "noopener noreferrer";
-    releasesLink.textContent = "Releases ↗";
-    header.append(title, releasesLink);
-    card.appendChild(header);
-
-    if (loading) {
-      const msg = document.createElement("p");
-      msg.className = "home-empty";
-      msg.textContent = "Loading releases from GitHub…";
-      card.appendChild(msg);
-      return;
-    }
-
-    const latest = data?.releases?.[0];
-    if (!latest) {
-      const msg = document.createElement("p");
-      msg.className = "home-empty";
-      msg.textContent = "No published GitHub releases yet. Pushing a v* tag publishes release notes automatically.";
-      card.appendChild(msg);
-      return;
-    }
-
-    const meta = document.createElement("div");
-    meta.className = "home-release-meta";
-    const tagLink = document.createElement("a");
-    tagLink.className = "home-release-tag";
-    tagLink.href = latest.url || releaseHref(repoUrl, latest.tag);
-    tagLink.target = "_blank";
-    tagLink.rel = "noopener noreferrer";
-    tagLink.textContent = latest.name && latest.name !== latest.tag ? `${latest.tag} — ${latest.name}` : latest.tag;
-    meta.appendChild(tagLink);
-
-    if (latest.publishedAt) {
-      const relTime = formatShortAge(latest.publishedAt);
-      if (relTime) {
-        const timeEl = document.createElement("span");
-        timeEl.className = "home-release-date";
-        timeEl.textContent = relTime;
-        meta.appendChild(timeEl);
-      }
-    }
-    card.appendChild(meta);
-
-    if (latest.highlights.length > 0) {
-      const list = document.createElement("ul");
-      list.className = "home-changelog-list";
-      for (const item of latest.highlights) {
-        const li = document.createElement("li");
-        li.textContent = item;
-        list.appendChild(li);
-      }
-      card.appendChild(list);
-    }
-  }
-
   private renderWelcome(opts: { pushHistory?: boolean } = {}): void {
     this.currentNote = null;
     this.currentAssetPath = null;
@@ -1175,193 +1079,33 @@ export class VaultApp {
       }
     }
 
-    this.welcomeViewEl.innerHTML = "";
-    const box = document.createElement("div");
-    box.className = "welcome-box";
-
-    // Header: logo + wordmark + clickable SemVer pill
-    const hero = document.createElement("div");
-    hero.className = "home-hero";
-
-    const logo = document.createElement("div");
-    logo.className = "welcome-logo";
-    logo.innerHTML = brandLogoSvg(52);
-
-    const heroText = document.createElement("div");
-    heroText.className = "home-hero-text";
-
-    const titleRow = document.createElement("div");
-    titleRow.className = "home-title-row";
-
-    const h1 = document.createElement("h1");
-    h1.textContent = "glowink";
-
-    const version = this.config.version || "dev";
-    const repoUrl = this.config.repoUrl || "https://github.com/rudyorre/glowink";
-    const versionLink = document.createElement("a");
-    versionLink.className = "home-version-pill";
-    versionLink.href = releaseHref(repoUrl, version);
-    versionLink.target = "_blank";
-    versionLink.rel = "noopener noreferrer";
-    versionLink.title = "View release notes on GitHub";
-    versionLink.textContent = version;
-
-    titleRow.append(h1, versionLink);
-
-    const sub = document.createElement("p");
-    sub.className = "surface-muted home-subtitle";
-    const vaultLabel = this.config.vaultName || "vault";
-    sub.textContent = `${vaultLabel} · ${this.noteCount} notes indexed`;
-
-    heroText.append(titleRow, sub);
-    hero.append(logo, heroText);
-
-    // Primary Actions
-    const actions = document.createElement("div");
-    actions.className = "welcome-actions";
-
-    const qsBtn = document.createElement("button");
-    qsBtn.type = "button";
-    qsBtn.className = "btn btn-primary";
-    qsBtn.textContent = this.withHotkey("Quick Switcher", "switcher:open");
-    qsBtn.addEventListener("click", () => this.openSwitcher());
-
-    const dailyBtn = document.createElement("button");
-    dailyBtn.type = "button";
-    dailyBtn.className = "btn btn-secondary";
-    dailyBtn.textContent = "Today's Daily Note";
-    dailyBtn.addEventListener("click", () => void this.handleOpenDailyNote());
-
-    const newBtn = document.createElement("button");
-    newBtn.type = "button";
-    newBtn.className = "btn btn-secondary";
-    newBtn.textContent = "New Note";
-    newBtn.addEventListener("click", () => void this.promptNewNote());
-
-    const newFolderBtn = document.createElement("button");
-    newFolderBtn.type = "button";
-    newFolderBtn.className = "btn btn-secondary";
-    newFolderBtn.textContent = "New Folder";
-    newFolderBtn.addEventListener("click", () => void this.promptNewFolder(this.activeVault || undefined));
-
-    actions.append(qsBtn, dailyBtn, newBtn, newFolderBtn);
-
-    const lastNote = window.localStorage.getItem(STORAGE_LAST_NOTE);
-    if (lastNote && hasPathInTree(this.tree, lastNote)) {
-      const base = lastNote.split("/").pop()?.replace(/\.md$/i, "") || lastNote;
-      const resumeBtn = document.createElement("button");
-      resumeBtn.type = "button";
-      resumeBtn.className = "btn btn-secondary home-resume-btn";
-      resumeBtn.title = lastNote;
-      resumeBtn.textContent = `Continue "${base}"`;
-      resumeBtn.addEventListener("click", () => {
-        if (lastNote.toLowerCase().endsWith(".md")) {
-          void this.openNote(lastNote);
-        } else {
-          this.openAsset(lastNote);
-        }
-      });
-      actions.appendChild(resumeBtn);
+    let lastNote: string | null = null;
+    try {
+      lastNote = window.localStorage.getItem(STORAGE_LAST_NOTE);
+    } catch {
+      // Ignore storage errors
     }
 
-    // Two-column Dashboard Grid: Recent Notes + What's New
-    const grid = document.createElement("div");
-    grid.className = "home-grid";
-
-    // Left: Recent Notes
-    const recentCard = document.createElement("section");
-    recentCard.className = "home-section";
-    const recentHead = document.createElement("div");
-    recentHead.className = "home-section-head";
-    const recentTitle = document.createElement("h2");
-    recentTitle.textContent = "Recent Notes";
-    recentHead.appendChild(recentTitle);
-    recentCard.appendChild(recentHead);
-
-    const recentNotes = [...scopeFilesToVault(this.files, this.activeVault)]
-      .filter((f) => f.path.toLowerCase().endsWith(".md"))
-      .sort((a, b) => Date.parse(b.mtime || "") - Date.parse(a.mtime || ""))
-      .slice(0, 5);
-
-    if (recentNotes.length === 0) {
-      const empty = document.createElement("p");
-      empty.className = "home-empty";
-      empty.textContent = "No notes yet. Create one to get started.";
-      recentCard.appendChild(empty);
-    } else {
-      const list = document.createElement("div");
-      list.className = "home-recent-list";
-      for (const file of recentNotes) {
-        const row = document.createElement("button");
-        row.type = "button";
-        row.className = "home-note-row";
-        row.title = file.path;
-
-        const nameWrap = document.createElement("div");
-        nameWrap.className = "home-note-main";
-        const nameEl = document.createElement("span");
-        nameEl.className = "home-note-name";
-        nameEl.textContent = file.basename || file.name.replace(/\.md$/i, "");
-        nameWrap.appendChild(nameEl);
-
-        const slashIdx = file.path.lastIndexOf("/");
-        if (slashIdx > 0) {
-          const dirEl = document.createElement("span");
-          dirEl.className = "home-note-dir";
-          dirEl.textContent = file.path.slice(0, slashIdx);
-          nameWrap.appendChild(dirEl);
-        }
-
-        const timeEl = document.createElement("span");
-        timeEl.className = "home-note-time";
-        timeEl.textContent = formatShortAge(file.mtime);
-
-        row.append(nameWrap, timeEl);
-        row.addEventListener("click", () => void this.openNote(file.path));
-        list.appendChild(row);
-      }
-      recentCard.appendChild(list);
-    }
-
-    // Right: What's New (GitHub Releases)
-    const changelogCard = document.createElement("section");
-    changelogCard.className = "home-section";
-    if (this.changelogCache) {
-      this.renderChangelogCard(changelogCard, this.changelogCache, false);
-    } else {
-      this.renderChangelogCard(changelogCard, null, true);
-      void this.loadChangelog().then((data) => {
-        if (changelogCard.isConnected) {
-          this.renderChangelogCard(changelogCard, data, false);
-        }
-      });
-    }
-
-    grid.append(recentCard, changelogCard);
-
-    // Subtle Keyboard Shortcut Strip
-    const shortcuts = document.createElement("div");
-    shortcuts.className = "home-shortcuts";
-    const stripCmds: Array<[HotkeyCommandId, string]> = [
-      ["switcher:open", "Switcher"],
-      ["daily-notes", "Daily"],
-      ["app:toggle-left-sidebar", "Sidebar"],
-      ["markdown:toggle-preview", "View"],
-      ["app:open-settings", "Settings"],
-    ];
-    for (const [cmdId, label] of stripCmds) {
-      const key = this.hotkeyHint(cmdId);
-      if (!key) continue;
-      const item = document.createElement("span");
-      item.className = "home-shortcut-item";
-      const kbd = document.createElement("kbd");
-      kbd.textContent = key;
-      item.append(kbd, document.createTextNode(` ${label}`));
-      shortcuts.appendChild(item);
-    }
-
-    box.append(hero, actions, grid, shortcuts);
-    this.welcomeViewEl.appendChild(box);
+    renderHomeView(this.welcomeViewEl, {
+      vaultName: this.config.vaultName || "vault",
+      version: this.config.version || "dev",
+      repoUrl: this.config.repoUrl || "https://github.com/rudyorre/glowink",
+      noteCount: this.noteCount,
+      activeVault: this.activeVault,
+      tree: this.tree,
+      files: this.files,
+      lastNote,
+      changelogCache: this.changelogCache,
+      loadChangelog: () => this.loadChangelog(),
+      hotkeyHint: (id) => this.hotkeyHint(id),
+      withHotkey: (label, id) => this.withHotkey(label, id),
+      onOpenSwitcher: () => this.openSwitcher(),
+      onOpenDailyNote: () => void this.handleOpenDailyNote(),
+      onNewNote: () => void this.promptNewNote(),
+      onNewFolder: () => void this.promptNewFolder(this.activeVault || undefined),
+      onOpenNote: (path) => void this.openNote(path),
+      onOpenAsset: (path) => this.openAsset(path),
+    });
     this.syncSurfaceVisibility();
   }
 

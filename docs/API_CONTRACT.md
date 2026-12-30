@@ -49,7 +49,7 @@ Clears session cookie.
 ## Vault Config & Tree
 
 ### `GET /api/config`
-Reads `.obsidian/app.json` & `.obsidian/appearance.json` hints (read-only) plus server capabilities.
+Reads `.obsidian/app.json`, `.obsidian/appearance.json`, `.obsidian/daily-notes.json`, and `.obsidian/glowink-hotkeys.json` plus server metadata.
 - `200`:
 ```json
 {
@@ -60,6 +60,11 @@ Reads `.obsidian/app.json` & `.obsidian/appearance.json` hints (read-only) plus 
   "accentColor": "#de38ff",
   "theme": "light",
   "gitEnabled": true,
+  "version": "v0.2.0",
+  "repoUrl": "https://github.com/rudyorre/glowink",
+  "hotkeys": {
+    "app:toggle-left-sidebar": [{ "modifiers": ["Mod"], "key": "\\" }]
+  },
   "dailyNotes": [
     {
       "vault": "",
@@ -69,19 +74,19 @@ Reads `.obsidian/app.json` & `.obsidian/appearance.json` hints (read-only) plus 
       "format": "YYYY-MM-DD",
       "template": "",
       "hasCustomConfig": false
-    },
-    {
-      "vault": "Projects",
-      "label": "Projects",
-      "enabled": true,
-      "folder": "Daily",
-      "format": "YYYY/MM/YYYY-MM-DD-dddd",
-      "template": "",
-      "hasCustomConfig": true
     }
   ]
 }
 ```
+
+### `PUT /api/hotkeys`
+Validates and atomically updates `.obsidian/glowink-hotkeys.json` using Obsidian's `hotkeys.json` schema (`null` removes an override key; `[]` explicitly unbinds a command).
+- Body: `{ "hotkeys": { "daily-notes": [{ "modifiers": ["Alt"], "key": "D" }] } }`
+- `200`: `{ "hotkeys": { ... } }`
+
+### `GET /api/changelog`
+Fetches recent GitHub Releases for `rudyorre/glowink` (cached 1h in memory, graceful empty fallback if offline).
+- `200`: `{ "repoUrl": "https://github.com/rudyorre/glowink", "releases": [{ "tag": "v0.2.0", "name": "v0.2.0", "publishedAt": "...", "url": "...", "highlights": ["..."] }] }`
 
 ### `GET /api/tree`
 Returns the directory tree of vault notes and viewable assets (excluding `.git`, `.obsidian`, `.trash`, `.DS_Store`, `node_modules`). Folders sorted first, then files case-insensitively.

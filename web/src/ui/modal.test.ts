@@ -150,29 +150,36 @@ describe("Quick Switcher modal", () => {
     const preview = document.querySelector<HTMLElement>(".settings-preview-path")!;
     const vimInput = document.querySelector<HTMLInputElement>('input[name="vimMode"]')!;
     const lineNumInput = document.querySelector<HTMLInputElement>('input[name="showLineNumber"]')!;
+    const saveBtn = document.querySelector<HTMLButtonElement>('.settings-actions button[type="submit"]')!;
 
-    // Defaults to root vault and initial editor settings
+    // Defaults to root vault and initial editor settings; Save is disabled with no changes
     expect(select.value).toBe("");
     expect(pathInput.value).toBe("YYYY-MM-DD");
     expect(vimInput.checked).toBe(true);
     expect(lineNumInput.checked).toBe(true);
+    expect(saveBtn.disabled).toBe(true);
 
-    // Switching vault loads that sub-vault's combined path format
+    // Switching vault loads that sub-vault's combined path format and enables Save
     select.value = "GoogleX";
     select.dispatchEvent(new Event("change"));
     expect(pathInput.value).toBe("Daily/YYYY/MM/YYYY-MM-DD-dddd");
     expect(preview.textContent).toMatch(/^GoogleX\/Daily\/\d{4}\/\d{2}\/\d{4}-\d{2}-\d{2}-\w+\.md$/);
+    expect(saveBtn.disabled).toBe(false);
 
-    // Switch back to root and enter single path format
+    // Switch back to root -> no changes again, so Save disables until edited
     select.value = "";
     select.dispatchEvent(new Event("change"));
+    expect(saveBtn.disabled).toBe(true);
     pathInput.value = "Daily/YYYY/MM/YYYY-MM-DD-dddd";
     pathInput.dispatchEvent(new Event("input"));
     expect(preview.textContent).toMatch(/^Daily\/\d{4}\/\d{2}\/\d{4}-\d{2}-\d{2}-\w+\.md$/);
+    expect(saveBtn.disabled).toBe(false);
 
     // Toggle editor switches
     vimInput.checked = false;
+    vimInput.dispatchEvent(new Event("change"));
     lineNumInput.checked = false;
+    lineNumInput.dispatchEvent(new Event("change"));
 
     document.querySelector<HTMLFormElement>(".settings-form")!.dispatchEvent(
       new Event("submit", { cancelable: true }),

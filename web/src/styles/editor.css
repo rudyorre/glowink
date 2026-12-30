@@ -1,0 +1,429 @@
+/* --- Workspace Panes --- */
+.workspace {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.workspace[data-view-mode="edit"] {
+  grid-template-columns: 1fr;
+}
+
+.workspace[data-view-mode="edit"] .preview-pane {
+  display: none;
+}
+
+.workspace[data-view-mode="preview"] {
+  grid-template-columns: 1fr;
+}
+
+.workspace[data-view-mode="preview"] .editor-pane {
+  display: none;
+}
+
+.pane {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workspace[data-view-mode="split"] .editor-pane {
+  border-right: 1px solid var(--border);
+}
+
+/* --- Editor Link Tooltip --- */
+.cm-link-tooltip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.3;
+  max-width: min(420px, calc(100vw - 24px));
+}
+
+.cm-link-tooltip-action {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cm-link-tooltip-action:hover {
+  text-decoration: underline;
+}
+
+.cm-link-tooltip-hint {
+  color: var(--text-faint);
+  font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (pointer: coarse) {
+  .cm-link-tooltip-hint {
+    display: none;
+  }
+}
+
+.preview-pane {
+  overflow-y: auto;
+  padding: 24px 32px 64px;
+}
+
+/* --- Markdown Preview Typography --- */
+.markdown-preview {
+  max-width: 760px;
+  margin: 0 auto;
+  line-height: 1.7;
+  font-size: 15px;
+  color: var(--text-primary);
+  word-wrap: break-word;
+}
+
+.markdown-preview > *:first-child {
+  margin-top: 0;
+}
+
+.markdown-preview h1,
+.markdown-preview h2,
+.markdown-preview h3,
+.markdown-preview h4,
+.markdown-preview h5,
+.markdown-preview h6 {
+  margin: 1.4em 0 0.5em;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  font-weight: 700;
+}
+
+.markdown-preview h1 {
+  font-size: 1.85em;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.markdown-preview h2 {
+  font-size: 1.42em;
+}
+
+.markdown-preview h3 {
+  font-size: 1.18em;
+}
+
+.markdown-preview p {
+  margin: 0.7em 0;
+}
+
+.markdown-preview a {
+  color: var(--accent);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.markdown-preview a:hover {
+  text-decoration: underline;
+}
+
+.markdown-preview a.internal-link.is-unresolved {
+  opacity: 0.62;
+  text-decoration: underline dashed;
+}
+
+.markdown-preview a.tag {
+  display: inline-block;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.86em;
+  font-weight: 500;
+  line-height: 1.65;
+  text-decoration: none;
+}
+
+.markdown-preview a.tag:hover {
+  filter: brightness(0.95);
+  text-decoration: none;
+}
+
+.markdown-preview mark {
+  background: var(--mark-bg);
+  color: inherit;
+  padding: 0 3px;
+  border-radius: 3px;
+}
+
+.markdown-preview code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--bg-code);
+  color: var(--code-text);
+  padding: 2px 5px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+
+.markdown-preview pre {
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 14px 16px;
+  overflow-x: auto;
+  line-height: 1.55;
+}
+
+.markdown-preview pre code {
+  background: transparent;
+  color: var(--text-primary);
+  padding: 0;
+  font-size: 13px;
+}
+
+.markdown-preview blockquote {
+  margin: 1em 0;
+  padding: 4px 16px;
+  border-left: 3px solid var(--accent);
+  color: var(--text-secondary);
+}
+
+.markdown-preview ul,
+.markdown-preview ol {
+  padding-left: 1.5em;
+  margin: 0.6em 0;
+}
+
+.markdown-preview li {
+  margin: 0.25em 0;
+}
+
+/* Matches Rudy's .obsidian/snippets/checkboxes.css: no strikethrough on completed tasks */
+.markdown-preview li.task-list-item {
+  list-style: none;
+  margin-left: -1.3em;
+  text-decoration: none;
+}
+
+.markdown-preview li.task-list-item > p:first-of-type {
+  display: inline;
+}
+
+.markdown-preview input.task-list-item-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 15px;
+  height: 15px;
+  margin: 0 7px 0 0;
+  vertical-align: -2px;
+  border: 1.6px solid var(--text-faint);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  position: relative;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.markdown-preview input.task-list-item-checkbox:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.markdown-preview input.task-list-item-checkbox:checked::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--accent-fg);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.markdown-preview table {
+  border-collapse: collapse;
+  width: 100%;
+  max-width: 100%;
+  margin: 1.1em 0;
+  font-size: 13.5px;
+}
+
+.markdown-preview th,
+.markdown-preview td {
+  border: 1px solid var(--border);
+  padding: 7px 11px;
+  text-align: left;
+}
+
+.markdown-preview th {
+  background: var(--bg-sidebar);
+  font-weight: 600;
+}
+
+.markdown-preview hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1.6em 0;
+}
+
+.markdown-preview img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+}
+
+.media-embed {
+  display: inline-block;
+  margin: 6px 0;
+}
+
+.media-embed.align-center,
+.note-embed.align-center {
+  display: block;
+  text-align: center;
+}
+
+.media-embed.is-unresolved::after {
+  content: "Missing image: " attr(data-embed-target);
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px dashed var(--border);
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.media-embed.is-unresolved img {
+  display: none;
+}
+
+.note-embed {
+  margin: 12px 0;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg-sidebar);
+  overflow: hidden;
+}
+
+.note-embed-title {
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: pointer;
+}
+
+.note-embed-title:hover {
+  color: var(--accent);
+}
+
+.note-embed-body {
+  padding: 10px 14px;
+  font-size: 13.5px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.embed-muted,
+.preview-empty {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+/* --- Obsidian Callouts --- */
+.callout {
+  --callout-color: #3b82f6;
+  --callout-bg: rgba(59, 130, 246, 0.08);
+  margin: 1em 0;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--callout-color) 28%, transparent);
+  border-left: 4px solid var(--callout-color);
+  background: var(--callout-bg);
+  padding: 10px 14px;
+}
+
+.callout-tip {
+  --callout-color: #10b981;
+  --callout-bg: rgba(16, 185, 129, 0.09);
+}
+
+.callout-info,
+.callout-abstract {
+  --callout-color: #0ea5e9;
+  --callout-bg: rgba(14, 165, 233, 0.09);
+}
+
+.callout-success {
+  --callout-color: #16a34a;
+  --callout-bg: rgba(22, 163, 74, 0.09);
+}
+
+.callout-warning,
+.callout-question {
+  --callout-color: #f59e0b;
+  --callout-bg: rgba(245, 158, 11, 0.1);
+}
+
+.callout-danger,
+.callout-bug {
+  --callout-color: #ef4444;
+  --callout-bg: rgba(239, 68, 68, 0.09);
+}
+
+.callout-example {
+  --callout-color: #8b5cf6;
+  --callout-bg: rgba(139, 92, 246, 0.09);
+}
+
+.callout-quote {
+  --callout-color: #6b7280;
+  --callout-bg: rgba(107, 114, 128, 0.09);
+}
+
+.callout-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--callout-color);
+  font-size: 13.5px;
+  list-style: none;
+}
+
+details.callout > summary.callout-title {
+  cursor: pointer;
+}
+
+.callout-icon {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--callout-color);
+  flex-shrink: 0;
+}
+
+.callout-content {
+  margin-top: 6px;
+}
+
+.callout-content > *:first-child {
+  margin-top: 0;
+}
+
+.callout-content > *:last-child {
+  margin-bottom: 0;
+}
+

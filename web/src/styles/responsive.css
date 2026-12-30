@@ -1,0 +1,229 @@
+/* --- Responsive / Mobile --- */
+@media (max-width: 900px) {
+  .sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    margin-left: 0;
+    transform: translateX(-100%);
+    width: min(84vw, 310px);
+    padding-top: env(safe-area-inset-top);
+    padding-left: env(safe-area-inset-left);
+    box-shadow: var(--shadow-md);
+    overscroll-behavior: contain;
+  }
+
+  .sidebar-footer {
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+  }
+
+  .app-shell.sidebar-open .sidebar {
+    transform: translateX(0);
+  }
+
+  .info-drawer {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    margin-right: 0;
+    transform: translateX(100%);
+    width: min(86vw, 320px);
+    padding-top: env(safe-area-inset-top);
+    padding-right: env(safe-area-inset-right);
+    padding-bottom: env(safe-area-inset-bottom);
+    box-shadow: var(--shadow-md);
+    overscroll-behavior: contain;
+  }
+
+  .app-shell.info-open .info-drawer {
+    transform: translateX(0);
+  }
+
+  .app-shell.sidebar-open .drawer-scrim,
+  .app-shell.info-open .drawer-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.36);
+    z-index: 15;
+  }
+
+  .mode-split,
+  .mode-label {
+    display: none;
+  }
+
+  .workspace[data-view-mode="split"] {
+    grid-template-columns: 1fr;
+  }
+
+  .workspace[data-view-mode="split"] .preview-pane {
+    display: none;
+  }
+
+  /* Prevent iOS Safari auto-zoom when focusing inputs or the editor */
+  .input,
+  .search-input,
+  .qs-input {
+    font-size: 16px;
+  }
+
+  .workspace .editor-pane .cm-editor {
+    font-size: 16px;
+  }
+
+  .preview-pane {
+    padding: 16px 18px calc(48px + env(safe-area-inset-bottom));
+    -webkit-overflow-scrolling: touch;
+    overflow-x: hidden;
+  }
+
+  .markdown-preview table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .topbar {
+    padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0
+      max(8px, env(safe-area-inset-left));
+    gap: 4px;
+  }
+
+  .icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .tree-row {
+    min-height: 38px;
+  }
+
+  .tree-row.is-active .tree-row-actions,
+  .tree-row:focus-within .tree-row-actions {
+    display: flex;
+  }
+
+  .tree-mini-btn {
+    width: 28px;
+    height: 28px;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar-right {
+    gap: 2px;
+  }
+
+  .topbar-title {
+    padding: 4px 2px;
+    font-size: 14px;
+  }
+
+  .status-pill.is-saved,
+  .topbar-theme-btn {
+    display: none;
+  }
+
+  .mobile-theme-btn {
+    display: inline-flex;
+  }
+
+  .status-pill {
+    padding: 2px 7px;
+    font-size: 11px;
+  }
+
+  .icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .mode-btn {
+    padding: 5px 8px;
+  }
+
+  .workspace .editor-pane .cm-content {
+    padding: 0 14px;
+  }
+
+  .workspace .editor-pane .cm-scroller {
+    padding: 12px 0 calc(40px + env(safe-area-inset-bottom));
+  }
+
+  .workspace .editor-pane .cm-gutters {
+    padding-left: 2px;
+  }
+
+  .preview-pane {
+    padding: 14px 14px calc(44px + env(safe-area-inset-bottom));
+  }
+
+  .surface-card {
+    padding: 16px 12px calc(32px + env(safe-area-inset-bottom));
+  }
+
+  .excalidraw-panel,
+  .welcome-box {
+    padding: 18px 16px;
+  }
+
+  .asset-header {
+    flex-wrap: wrap;
+  }
+
+  .banner {
+    padding: 10px 12px;
+    font-size: 12.5px;
+  }
+
+  .modal-backdrop {
+    padding: max(8px, env(safe-area-inset-top)) 10px max(8px, env(safe-area-inset-bottom));
+    align-items: flex-start;
+  }
+
+  .quick-switcher,
+  .choice-modal,
+  .dialog-modal {
+    max-width: 100%;
+    border-radius: 12px;
+  }
+
+  .dialog-modal {
+    padding: 16px;
+    overflow-y: auto;
+  }
+
+  .settings-modal {
+    padding: 0;
+    overflow: hidden;
+    max-height: calc(100dvh - 16px);
+  }
+
+  .qs-list {
+    max-height: none;
+  }
+
+  .qs-item {
+    min-height: 44px;
+    padding: 9px 10px;
+  }
+
+  .qs-footer {
+    display: none;
+  }
+
+  .toast-stack {
+    left: 12px;
+    right: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    align-items: center;
+  }
+
+  .toast {
+    width: 100%;
+    max-width: 100%;
+  }
+}
