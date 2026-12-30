@@ -417,10 +417,10 @@ export class Sidebar {
     }
   }
 
-  setActivePath(path: string): void {
+  setActivePath(path: string, expandAncestors = true): void {
     this.activePath = path;
-    // Auto-expand ancestor folders so active note is always visible in tree
-    if (path.includes("/")) {
+    // Auto-expand ancestor folders when opening a note so it is visible in the tree
+    if (expandAncestors && path.includes("/")) {
       const parts = path.split("/");
       let acc = "";
       let changed = false;

@@ -172,7 +172,8 @@ describe("Sidebar drag-and-drop & multi-select", () => {
     expect(onMove).toHaveBeenCalledWith([
       { fromPath: "alpha.md", toPath: "Projects/alpha.md", isDir: false },
     ]);
-    // Collapsed target folder stays closed after drop
+    // Even if the moved file is the active note, setActivePath(..., false) keeps target folder collapsed
+    sidebar.setActivePath("Projects/alpha.md", false);
     expect(root.querySelector('.tree-row[data-path="Projects/plan.md"]')).toBeNull();
   });
 

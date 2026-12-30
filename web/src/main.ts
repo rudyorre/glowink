@@ -810,7 +810,7 @@ export class VaultApp {
 
   private async openNote(
     path: string,
-    opts: { line?: number; heading?: string; pushHistory?: boolean } = {},
+    opts: { line?: number; heading?: string; pushHistory?: boolean; revealInSidebar?: boolean } = {},
   ): Promise<void> {
     // Flush unsaved edits on current note before switching
     if (this.currentNote && this.currentNote.path !== path) {
@@ -845,7 +845,7 @@ export class VaultApp {
       this.currentEtag = note.etag;
       this.excalidrawRawMode = false;
 
-      this.sidebar.setActivePath(note.path);
+      this.sidebar.setActivePath(note.path, opts.revealInSidebar !== false);
       this.infoDrawer.render(note);
       this.renderTitle(note.path, true);
       this.updateDocumentTitle();
@@ -900,10 +900,10 @@ export class VaultApp {
     }
   }
 
-  private openAsset(path: string): void {
+  private openAsset(path: string, opts: { revealInSidebar?: boolean } = {}): void {
     this.currentNote = null;
     this.currentAssetPath = path;
-    this.sidebar.setActivePath(path);
+    this.sidebar.setActivePath(path, opts.revealInSidebar !== false);
     this.infoDrawer.render(null);
     this.renderTitle(path, false);
     this.updateDocumentTitle();
@@ -1729,17 +1729,18 @@ export class VaultApp {
     this.preview.invalidateEmbedCache();
     await this.refreshVaultData();
 
+    const revealInSidebar = verb !== "Moved";
     if (this.currentNote) {
       const mapped = remapMovedPath(this.currentNote.path, succeeded);
       if (mapped && mapped !== this.currentNote.path) {
-        await this.openNote(mapped);
+        await this.openNote(mapped, { revealInSidebar });
       } else if (updatedFiles.has(this.currentNote.path)) {
-        await this.openNote(this.currentNote.path, { pushHistory: false });
+        await this.openNote(this.currentNote.path, { pushHistory: false, revealInSidebar });
       }
     } else if (this.currentAssetPath) {
       const mapped = remapMovedPath(this.currentAssetPath, succeeded);
       if (mapped && mapped !== this.currentAssetPath) {
-        this.openAsset(mapped);
+        this.openAsset(mapped, { revealInSidebar });
       }
     } else {
       this.renderWelcome();
