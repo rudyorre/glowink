@@ -14,14 +14,24 @@ import {
   type ResolvedHotkeys,
 } from "../hotkeys";
 import { icons } from "../icons";
+import {
+  COLOR_THEMES,
+  DEFAULT_COLOR_THEME,
+  type ColorThemeId,
+  type ThemeMode,
+} from "../themes";
 import type { DailyNoteConfig } from "../types";
 import { bindVisualViewport } from "./modal";
+
+export type SettingsTabId = "general" | "appearance" | "editor" | "shortcuts";
 
 export interface SettingsSavePayload {
   activeVault: string;
   folder: string;
   format: string;
   template: string;
+  themeMode: ThemeMode;
+  colorTheme: ColorThemeId;
   vimMode: boolean;
   showLineNumber: boolean;
   hotkeys: ResolvedHotkeys;
@@ -30,14 +40,16 @@ export interface SettingsSavePayload {
 export interface SettingsDialogOptions {
   configs: DailyNoteConfig[];
   activeVault: string;
+  themeMode?: ThemeMode;
+  colorTheme?: ColorThemeId;
   vimMode: boolean;
   showLineNumber: boolean;
   hideVimOption?: boolean;
   hotkeys?: ResolvedHotkeys;
+  initialTab?: SettingsTabId;
+  onPreviewTheme?: (mode: ThemeMode, colorTheme: ColorThemeId) => void;
   onSave: (payload: SettingsSavePayload) => Promise<void>;
 }
-
-type SettingsTabId = "general" | "editor" | "shortcuts";
 
 function createToggleRow(
   name: string,
@@ -100,18 +112,22 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
 
     head.append(titleWrap, closeBtn);
 
-    // Tab bar (General / Editor / Shortcuts)
+    // Tab bar (General / Appearance / Editor / Shortcuts)
     const tabsBar = document.createElement("div");
     tabsBar.className = "settings-tabs";
     tabsBar.setAttribute("role", "tablist");
 
     const tabDefs: Array<{ id: SettingsTabId; label: string }> = [
       { id: "general", label: "General" },
+      { id: "appearance", label: "Appearance" },
       { id: "editor", label: "Editor" },
       ...(opts.hideVimOption ? [] : [{ id: "shortcuts" as const, label: "Shortcuts" }]),
     ];
 
-    let activeTab: SettingsTabId = "general";
+    let activeTab: SettingsTabId =
+      opts.initialTab && tabDefs.some((t) => t.id === opts.initialTab)
+        ? opts.initialTab
+        : "general";
     const tabBtns = new Map<SettingsTabId, HTMLButtonElement>();
     const tabPanels = new Map<SettingsTabId, HTMLElement>();
 
@@ -225,6 +241,141 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     );
     generalPanel.append(vaultGroup, dailyGroup);
     tabPanels.set("general", generalPanel);
+
+    // --- Tab 2: Appearance (Color mode + Built-in color themes with live preview) ---
+    const initialThemeMode: ThemeMode = opts.themeMode ?? "light";
+    const initialColorTheme: ColorThemeId = opts.colorTheme ?? DEFAULT_COLOR_THEME;
+    let draftThemeMode: ThemeMode = initialThemeMode;
+    let draftColorTheme: ColorThemeId = initialColorTheme;
+
+    const appearancePanel = document.createElement("div");
+    appearancePanel.className = "settings-panel is-hidden";
+
+    const modeGroup = document.createElement("div");
+    modeGroup.className = "settings-group";
+
+    const modeHeading = document.createElement("div");
+    modeHeading.className = "settings-section-title";
+    modeHeading.textContent = "Color mode";
+
+    const modeSeg = document.createElement("div");
+    modeSeg.className = "theme-mode-segment";
+    modeSeg.setAttribute("role", "radiogroup");
+    modeSeg.setAttribute("aria-label", "Color mode");
+
+    const modeBtns = new Map<ThemeMode, HTMLButtonElement>();
+    const themeCards = new Map<ColorThemeId, HTMLButtonElement>();
+
+    const renderAppearanceState = () => {
+      for (const [m, btn] of modeBtns.entries()) {
+        const active = m === draftThemeMode;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-checked", String(active));
+      }
+      for (const preset of COLOR_THEMES) {
+        const card = themeCards.get(preset.id);
+        if (!card) continue;
+        const active = preset.id === draftColorTheme;
+        card.classList.toggle("is-active", active);
+        card.setAttribute("aria-checked", String(active));
+
+        const sw = preset.preview[draftThemeMode];
+        const previewEl = card.querySelector<HTMLElement>(".theme-swatch");
+        if (previewEl) {
+          previewEl.style.setProperty("--sw-bg", sw.bg);
+          previewEl.style.setProperty("--sw-sidebar", sw.sidebar);
+          previewEl.style.setProperty("--sw-accent", sw.accent);
+          previewEl.style.setProperty("--sw-text", sw.text);
+          previewEl.style.setProperty("--sw-border", sw.border);
+        }
+      }
+    };
+
+    const previewDraftTheme = () => {
+      renderAppearanceState();
+      opts.onPreviewTheme?.(draftThemeMode, draftColorTheme);
+    };
+
+    for (const def of [
+      { mode: "light" as const, label: "Light", icon: icons.sun },
+      { mode: "dark" as const, label: "Dark", icon: icons.moon },
+    ]) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "theme-mode-btn";
+      btn.setAttribute("role", "radio");
+      btn.dataset.themeMode = def.mode;
+      btn.innerHTML = `${def.icon}<span>${def.label}</span>`;
+      btn.addEventListener("click", () => {
+        if (draftThemeMode === def.mode) return;
+        draftThemeMode = def.mode;
+        previewDraftTheme();
+      });
+      modeBtns.set(def.mode, btn);
+      modeSeg.appendChild(btn);
+    }
+
+    modeGroup.append(modeHeading, modeSeg);
+
+    const themeGroup = document.createElement("div");
+    themeGroup.className = "settings-group";
+
+    const themeHeading = document.createElement("div");
+    themeHeading.className = "settings-section-title";
+    themeHeading.textContent = "Color theme";
+
+    const themeHint = document.createElement("p");
+    themeHint.className = "settings-hint";
+    themeHint.textContent = "Previews live as you pick. Cancel reverts to your previous theme.";
+
+    const themeGrid = document.createElement("div");
+    themeGrid.className = "theme-grid";
+    themeGrid.setAttribute("role", "radiogroup");
+    themeGrid.setAttribute("aria-label", "Color theme");
+
+    for (const preset of COLOR_THEMES) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "theme-card";
+      card.setAttribute("role", "radio");
+      card.dataset.colorTheme = preset.id;
+
+      const swatch = document.createElement("div");
+      swatch.className = "theme-swatch";
+      swatch.setAttribute("aria-hidden", "true");
+      swatch.innerHTML =
+        `<span class="theme-swatch-side"></span>` +
+        `<span class="theme-swatch-main">` +
+        `<span class="theme-swatch-bar is-accent"></span>` +
+        `<span class="theme-swatch-bar"></span>` +
+        `<span class="theme-swatch-bar is-short"></span>` +
+        `</span>`;
+
+      const meta = document.createElement("div");
+      meta.className = "theme-card-meta";
+      const nameEl = document.createElement("span");
+      nameEl.className = "theme-card-name";
+      nameEl.textContent = preset.name;
+      const descEl = document.createElement("span");
+      descEl.className = "theme-card-desc";
+      descEl.textContent = preset.description;
+      meta.append(nameEl, descEl);
+
+      card.append(swatch, meta);
+      card.addEventListener("click", () => {
+        if (draftColorTheme === preset.id) return;
+        draftColorTheme = preset.id;
+        previewDraftTheme();
+      });
+
+      themeCards.set(preset.id, card);
+      themeGrid.appendChild(card);
+    }
+
+    renderAppearanceState();
+    themeGroup.append(themeHeading, themeHint, themeGrid);
+    appearancePanel.append(modeGroup, themeGroup);
+    tabPanels.set("appearance", appearancePanel);
 
     // --- Tab 2: Editor ---
     const editorPanel = document.createElement("div");
@@ -354,7 +505,13 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       tabPanels.set("shortcuts", shortcutsPanel);
     }
 
-    body.append(generalPanel, editorPanel, ...(opts.hideVimOption ? [] : [shortcutsPanel]));
+    body.append(
+      generalPanel,
+      appearancePanel,
+      editorPanel,
+      ...(opts.hideVimOption ? [] : [shortcutsPanel]),
+    );
+    setActiveTab(activeTab);
 
     // Sticky Footer
     const footer = document.createElement("div");
@@ -428,6 +585,9 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     let saving = false;
 
     const finish = (saved: boolean) => {
+      if (!saved) {
+        opts.onPreviewTheme?.(initialThemeMode, initialColorTheme);
+      }
       unbindViewport();
       window.removeEventListener("keydown", onKey, true);
       backdrop.remove();
@@ -494,6 +654,8 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
           folder,
           format,
           template: templateInput.value.trim(),
+          themeMode: draftThemeMode,
+          colorTheme: draftColorTheme,
           vimMode: opts.hideVimOption ? opts.vimMode : vimToggle.input.checked,
           showLineNumber: lineNumToggle.input.checked,
           hotkeys: draftHotkeys,
@@ -509,6 +671,10 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     });
 
     window.addEventListener("keydown", onKey, true);
-    vaultSelect.focus();
+    if (activeTab === "general") {
+      vaultSelect.focus();
+    } else {
+      tabBtns.get(activeTab)?.focus();
+    }
   });
 }

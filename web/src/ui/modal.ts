@@ -7,6 +7,7 @@ export {
   openSettingsDialog,
   type SettingsDialogOptions,
   type SettingsSavePayload,
+  type SettingsTabId,
 } from "./settings";
 
 export interface QuickSwitcherAction {

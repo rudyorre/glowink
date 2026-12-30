@@ -233,4 +233,58 @@ describe("Quick Switcher modal", () => {
       }),
     );
   });
+
+  it("live-previews theme changes in Settings, reverts on Cancel, and persists on Save", async () => {
+    const onPreviewTheme = vi.fn();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const baseOpts = {
+      activeVault: "",
+      themeMode: "light" as const,
+      colorTheme: "glowink" as const,
+      vimMode: true,
+      showLineNumber: true,
+      initialTab: "appearance" as const,
+      configs: [
+        {
+          vault: "",
+          label: "vault",
+          enabled: true,
+          folder: "",
+          format: "YYYY-MM-DD",
+          template: "",
+          hasCustomConfig: false,
+        },
+      ],
+      onPreviewTheme,
+      onSave,
+    };
+
+    // Click Nord + Dark, then Cancel -> should revert to light + glowink
+    const cancelPromise = openSettingsDialog(baseOpts);
+    document.querySelector<HTMLButtonElement>('.theme-card[data-color-theme="nord"]')!.click();
+    expect(onPreviewTheme).toHaveBeenLastCalledWith("light", "nord");
+    document.querySelector<HTMLButtonElement>('.theme-mode-btn[data-theme-mode="dark"]')!.click();
+    expect(onPreviewTheme).toHaveBeenLastCalledWith("dark", "nord");
+
+    document.querySelector<HTMLButtonElement>(".settings-actions .btn-secondary")!.click();
+    await expect(cancelPromise).resolves.toBe(false);
+    expect(onPreviewTheme).toHaveBeenLastCalledWith("light", "glowink");
+
+    // Re-open, select Catppuccin + Dark, and Save
+    onPreviewTheme.mockClear();
+    const savePromise = openSettingsDialog(baseOpts);
+    document.querySelector<HTMLButtonElement>('.theme-card[data-color-theme="catppuccin"]')!.click();
+    document.querySelector<HTMLButtonElement>('.theme-mode-btn[data-theme-mode="dark"]')!.click();
+    document.querySelector<HTMLFormElement>(".settings-form")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+
+    await expect(savePromise).resolves.toBe(true);
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        themeMode: "dark",
+        colorTheme: "catppuccin",
+      }),
+    );
+  });
 });
