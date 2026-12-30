@@ -43,7 +43,22 @@ export interface VaultConfig {
   accentColor: string;
   theme: "light" | "dark";
   gitEnabled: boolean;
+  version?: string;
+  repoUrl?: string;
   dailyNotes?: DailyNoteConfig[];
+}
+
+export interface ChangelogRelease {
+  tag: string;
+  name: string;
+  publishedAt: string;
+  url: string;
+  highlights: string[];
+}
+
+export interface ChangelogResponse {
+  repoUrl: string;
+  releases: ChangelogRelease[];
 }
 
 export interface TreeNode {

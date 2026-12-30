@@ -20,22 +20,26 @@ const maxNoteBodyBytes int64 = 16 << 20 // 16 MiB
 
 // Server wires the HTTP API contract, authentication middleware, and embedded SPA UI.
 type Server struct {
-	vault   *vault.Vault
-	index   *index.Index
-	auth    *auth.Manager
-	git     *git.Client
-	ui      http.Handler
-	handler http.Handler
+	vault     *vault.Vault
+	index     *index.Index
+	auth      *auth.Manager
+	git       *git.Client
+	ui        http.Handler
+	handler   http.Handler
+	version   string
+	changelog *changelogFetcher
 }
 
 // New constructs a Server implementing docs/API_CONTRACT.md.
 func New(v *vault.Vault, idx *index.Index, authMgr *auth.Manager, gitClient *git.Client, uiHandler http.Handler) *Server {
 	s := &Server{
-		vault: v,
-		index: idx,
-		auth:  authMgr,
-		git:   gitClient,
-		ui:    uiHandler,
+		vault:     v,
+		index:     idx,
+		auth:      authMgr,
+		git:       gitClient,
+		ui:        uiHandler,
+		version:   "dev",
+		changelog: newChangelogFetcher(defaultReleasesAPIURL),
 	}
 
 	mux := http.NewServeMux()
@@ -50,6 +54,7 @@ func New(v *vault.Vault, idx *index.Index, authMgr *auth.Manager, gitClient *git
 
 	// Vault Config & Tree
 	mux.HandleFunc("GET /api/config", s.handleConfig)
+	mux.HandleFunc("GET /api/changelog", s.handleChangelog)
 	mux.HandleFunc("GET /api/tree", s.handleTree)
 
 	// Notes & Folders
@@ -101,14 +106,25 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+// SetVersion configures the running server version exposed by GET /api/config.
+func (s *Server) SetVersion(v string) {
+	if trimmed := strings.TrimSpace(v); trimmed != "" {
+		s.version = trimmed
+	}
+}
+
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	cfg := s.vault.ReadConfig()
 	writeJSON(w, http.StatusOK, struct {
 		vault.Config
-		GitEnabled bool `json:"gitEnabled"`
+		GitEnabled bool   `json:"gitEnabled"`
+		Version    string `json:"version"`
+		RepoURL    string `json:"repoUrl"`
 	}{
 		Config:     cfg,
 		GitEnabled: s.git != nil && s.git.Enabled(),
+		Version:    s.version,
+		RepoURL:    defaultRepoURL,
 	})
 }
 

@@ -25,7 +25,17 @@ function mockBrowserApis(): void {
   }
 }
 
-async function mountTestApp(): Promise<{ app: VaultApp; root: HTMLElement; cmContent: HTMLElement }> {
+async function mountTestApp(opts: { note?: string } = { note: "README.md" }): Promise<{
+  app: VaultApp;
+  root: HTMLElement;
+  cmContent: HTMLElement;
+}> {
+  if (opts.note) {
+    window.history.replaceState({}, "", `/?note=${encodeURIComponent(opts.note)}`);
+  } else {
+    window.history.replaceState({}, "", "/");
+  }
+
   vi.spyOn(api, "getAuthStatus").mockResolvedValue({
     authenticated: true,
     authRequired: false,
@@ -40,6 +50,8 @@ async function mountTestApp(): Promise<{ app: VaultApp; root: HTMLElement; cmCon
     accentColor: "#de38ff",
     theme: "light",
     gitEnabled: false,
+    version: "v0.1.0",
+    repoUrl: "https://github.com/rudyorre/glowink",
     dailyNotes: [
       {
         vault: "",
@@ -49,6 +61,18 @@ async function mountTestApp(): Promise<{ app: VaultApp; root: HTMLElement; cmCon
         format: "YYYY-MM-DD",
         template: "",
         hasCustomConfig: false,
+      },
+    ],
+  });
+  vi.spyOn(api, "getChangelog").mockResolvedValue({
+    repoUrl: "https://github.com/rudyorre/glowink",
+    releases: [
+      {
+        tag: "v0.1.0",
+        name: "v0.1.0",
+        publishedAt: "2026-12-30T20:00:00Z",
+        url: "https://github.com/rudyorre/glowink/releases/tag/v0.1.0",
+        highlights: ["feat: home screen dashboard", "feat: glowink teal theme"],
       },
     ],
   });
@@ -212,5 +236,33 @@ describe("Modal focus restoration", () => {
     app = mounted.app;
     expect(document.documentElement.dataset.theme).toBe("light");
     expect(document.documentElement.style.getPropertyValue("--accent")).toBe("");
+  });
+
+  it("shows the home screen with version, recent notes, and changelog when opened without ?note=", async () => {
+    window.localStorage.setItem("glowink.lastNote", "README.md");
+    const mounted = await mountTestApp({ note: undefined });
+    app = mounted.app;
+    const { root } = mounted;
+
+    expect(root.querySelector(".welcome-box")).not.toBeNull();
+    expect(root.querySelector(".welcome-box h1")?.textContent).toBe("glowink");
+    const versionPill = root.querySelector<HTMLAnchorElement>(".home-version-pill")!;
+    expect(versionPill.textContent).toBe("v0.1.0");
+    expect(versionPill.href).toBe("https://github.com/rudyorre/glowink/releases/tag/v0.1.0");
+    expect(root.querySelector(".home-resume-btn")?.textContent).toContain("README");
+    expect(root.querySelectorAll(".home-note-row").length).toBe(1);
+
+    await vi.waitFor(() => {
+      const items = Array.from(root.querySelectorAll(".home-changelog-list li")).map((el) => el.textContent);
+      expect(items).toEqual(["feat: home screen dashboard", "feat: glowink teal theme"]);
+    });
+
+    // Clicking a recent note opens it, and clicking the topbar Home button returns home
+    root.querySelector<HTMLButtonElement>(".home-note-row")!.click();
+    await vi.waitFor(() => expect(window.location.search).toBe("?note=README.md"));
+
+    root.querySelector<HTMLButtonElement>('button[aria-label="Home"]')!.click();
+    await vi.waitFor(() => expect(window.location.search).toBe(""));
+    expect(root.querySelector(".welcome-box")).not.toBeNull();
   });
 });
