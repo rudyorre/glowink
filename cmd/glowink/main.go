@@ -25,6 +25,9 @@ import (
 	"github.com/rudyorre/glowink/internal/vault"
 )
 
+// version is injected at build time via -ldflags "-X main.version=...".
+var version = "dev"
+
 func main() {
 	if len(os.Args) < 2 {
 		usage()
@@ -42,6 +45,8 @@ func main() {
 			fmt.Fprintf(os.Stderr, "glowink hash-pin: %v\n", err)
 			os.Exit(1)
 		}
+	case "version", "-v", "--version":
+		fmt.Printf("glowink %s\n", version)
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -57,6 +62,7 @@ func usage() {
 Usage:
   glowink serve [flags]
   glowink hash-pin [pin]
+  glowink version
 
 Run "glowink serve -h" for server flags and GLOWINK_* environment variables.`)
 }
@@ -148,6 +154,7 @@ func runServe(args []string) error {
 
 	gitClient := git.New(v.RootDir())
 	srv := api.New(v, idx, authMgr, gitClient, ui.Handler())
+	srv.SetVersion(version)
 
 	httpServer := &http.Server{
 		Addr:              *addr,

@@ -1,5 +1,7 @@
 .PHONY: build build-web build-go test test-go test-web clean
 
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+
 build: build-web build-go
 
 build-web:
@@ -7,7 +9,7 @@ build-web:
 	npm --prefix web run build
 
 build-go:
-	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/glowink ./cmd/glowink
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$(VERSION)" -o bin/glowink ./cmd/glowink
 
 test: test-go test-web
 

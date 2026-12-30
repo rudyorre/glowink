@@ -2,6 +2,7 @@ import type {
   ApiErrorBody,
   AssetUploadResponse,
   AuthStatus,
+  ChangelogResponse,
   DailyNoteResponse,
   DeleteResponse,
   FilesResponse,
@@ -114,6 +115,10 @@ export const api = {
 
   getConfig(): Promise<VaultConfig> {
     return request<VaultConfig>("/api/config");
+  },
+
+  getChangelog(): Promise<ChangelogResponse> {
+    return request<ChangelogResponse>("/api/changelog");
   },
 
   getTree(): Promise<TreeResponse> {
