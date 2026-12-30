@@ -1,6 +1,6 @@
 import { scopeFilesToVault } from "../daily";
 import type { HotkeyCommandId } from "../hotkeys";
-import { brandLogoSvg } from "../icons";
+import { brandLogoSvg, icons } from "../icons";
 import type { ChangelogResponse, FileEntry, TreeNode } from "../types";
 
 export function formatShortAge(iso: string): string {
@@ -62,7 +62,7 @@ export interface HomeViewOptions {
   onNewFolder: () => void;
   onOpenNote: (path: string) => void;
   onOpenAsset: (path: string) => void;
-  extraActions?: Array<{ label: string; onClick: () => void }>;
+  extraActions?: Array<{ label: string; icon?: string; onClick: () => void }>;
 }
 
 function renderChangelogCard(
@@ -144,13 +144,16 @@ export function renderHomeView(container: HTMLElement, opts: HomeViewOptions): v
   const box = document.createElement("div");
   box.className = "welcome-box";
 
-  // Header: logo + wordmark + clickable SemVer pill
+  // Header: brand on left + primary Quick Switcher CTA on right
   const hero = document.createElement("div");
   hero.className = "home-hero";
 
+  const heroBrand = document.createElement("div");
+  heroBrand.className = "home-hero-brand";
+
   const logo = document.createElement("div");
   logo.className = "welcome-logo";
-  logo.innerHTML = brandLogoSvg(52);
+  logo.innerHTML = brandLogoSvg(48);
 
   const heroText = document.createElement("div");
   heroText.className = "home-hero-text";
@@ -174,59 +177,55 @@ export function renderHomeView(container: HTMLElement, opts: HomeViewOptions): v
   titleRow.append(h1, versionLink);
 
   const sub = document.createElement("p");
-  sub.className = "surface-muted home-subtitle";
+  sub.className = "home-subtitle";
   sub.textContent = `${opts.vaultName || "vault"} · ${opts.noteCount} notes indexed`;
 
   heroText.append(titleRow, sub);
-  hero.append(logo, heroText);
-
-  // Primary Actions
-  const actions = document.createElement("div");
-  actions.className = "welcome-actions";
+  heroBrand.append(logo, heroText);
 
   const qsBtn = document.createElement("button");
   qsBtn.type = "button";
-  qsBtn.className = "btn btn-primary";
-  qsBtn.textContent = opts.withHotkey("Quick Switcher", "switcher:open");
+  qsBtn.className = "btn btn-primary home-primary-cta";
+  qsBtn.innerHTML = `${icons.command}<span>${opts.withHotkey("Quick Switcher", "switcher:open")}</span>`;
   qsBtn.addEventListener("click", () => opts.onOpenSwitcher());
 
-  const dailyBtn = document.createElement("button");
-  dailyBtn.type = "button";
-  dailyBtn.className = "btn btn-secondary";
-  dailyBtn.textContent = "Today's Daily Note";
-  dailyBtn.addEventListener("click", () => opts.onOpenDailyNote());
+  hero.append(heroBrand, qsBtn);
+  box.appendChild(hero);
 
-  const newBtn = document.createElement("button");
-  newBtn.type = "button";
-  newBtn.className = "btn btn-secondary";
-  newBtn.textContent = "New Note";
-  newBtn.addEventListener("click", () => opts.onNewNote());
-
-  const newFolderBtn = document.createElement("button");
-  newFolderBtn.type = "button";
-  newFolderBtn.className = "btn btn-secondary";
-  newFolderBtn.textContent = "New Folder";
-  newFolderBtn.addEventListener("click", () => opts.onNewFolder());
-
-  actions.append(qsBtn, dailyBtn, newBtn, newFolderBtn);
-
-  for (const extra of opts.extraActions ?? []) {
-    const extraBtn = document.createElement("button");
-    extraBtn.type = "button";
-    extraBtn.className = "btn btn-secondary";
-    extraBtn.textContent = extra.label;
-    extraBtn.addEventListener("click", () => extra.onClick());
-    actions.appendChild(extraBtn);
-  }
-
+  // Dedicated full-width Continue card so it never wraps awkwardly onto a second button row
   if (opts.lastNote && hasPathInTree(opts.tree, opts.lastNote)) {
     const lastPath = opts.lastNote;
     const base = lastPath.split("/").pop()?.replace(/\.md$/i, "") || lastPath;
+    const slashIdx = lastPath.lastIndexOf("/");
+    const folder = slashIdx > 0 ? lastPath.slice(0, slashIdx) : "";
+
     const resumeBtn = document.createElement("button");
     resumeBtn.type = "button";
-    resumeBtn.className = "btn btn-secondary home-resume-btn";
+    resumeBtn.className = "home-resume-btn";
     resumeBtn.title = lastPath;
-    resumeBtn.textContent = `Continue "${base}"`;
+
+    const resumeLeft = document.createElement("span");
+    resumeLeft.className = "home-resume-left";
+    const badge = document.createElement("span");
+    badge.className = "home-resume-badge";
+    badge.textContent = "Continue";
+    const nameEl = document.createElement("span");
+    nameEl.className = "home-resume-name";
+    nameEl.textContent = base;
+    resumeLeft.append(badge, nameEl);
+
+    if (folder) {
+      const dirEl = document.createElement("span");
+      dirEl.className = "home-resume-dir";
+      dirEl.textContent = folder;
+      resumeLeft.appendChild(dirEl);
+    }
+
+    const arrowEl = document.createElement("span");
+    arrowEl.className = "home-resume-arrow";
+    arrowEl.textContent = "→";
+
+    resumeBtn.append(resumeLeft, arrowEl);
     resumeBtn.addEventListener("click", () => {
       if (lastPath.toLowerCase().endsWith(".md")) {
         opts.onOpenNote(lastPath);
@@ -234,8 +233,32 @@ export function renderHomeView(container: HTMLElement, opts: HomeViewOptions): v
         opts.onOpenAsset(lastPath);
       }
     });
-    actions.appendChild(resumeBtn);
+    box.appendChild(resumeBtn);
   }
+
+  // Evenly balanced action tile grid
+  const actions = document.createElement("div");
+  actions.className = "welcome-actions home-actions-grid";
+
+  const makeActionTile = (label: string, iconHtml: string, onClick: () => void): HTMLButtonElement => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "home-action-tile";
+    btn.innerHTML = `<span class="home-action-icon">${iconHtml}</span><span class="home-action-label">${label}</span>`;
+    btn.addEventListener("click", onClick);
+    return btn;
+  };
+
+  actions.append(
+    makeActionTile("Today's Daily Note", icons.calendar, () => opts.onOpenDailyNote()),
+    makeActionTile("New Note", icons.plus, () => opts.onNewNote()),
+    makeActionTile("New Folder", icons.folderPlus, () => opts.onNewFolder()),
+  );
+
+  for (const extra of opts.extraActions ?? []) {
+    actions.appendChild(makeActionTile(extra.label, extra.icon ?? icons.file, extra.onClick));
+  }
+  box.appendChild(actions);
 
   // Two-column Dashboard Grid: Recent Notes + What's New
   const grid = document.createElement("div");
@@ -333,6 +356,6 @@ export function renderHomeView(container: HTMLElement, opts: HomeViewOptions): v
     shortcuts.appendChild(item);
   }
 
-  box.append(hero, actions, grid, shortcuts);
+  box.append(grid, shortcuts);
   container.appendChild(box);
 }
