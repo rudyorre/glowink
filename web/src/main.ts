@@ -382,6 +382,13 @@ export class VaultApp {
     this.sidebarEl.className = "sidebar";
     this.sidebarEl.setAttribute("aria-label", "Vault navigation");
     this.sidebar = new Sidebar(this.sidebarEl, {
+      onOpenHome: () => {
+        if (isMobileViewport()) {
+          this.sidebarOpen = false;
+          this.syncLayoutClasses();
+        }
+        void this.openHome();
+      },
       onOpenNote: (path, line) => void this.openNote(path, { line }),
       onOpenAsset: (path) => this.openAsset(path),
       onOpenDailyNote: () => void this.handleOpenDailyNote(),
@@ -415,26 +422,17 @@ export class VaultApp {
     sidebarToggle.innerHTML = icons.sidebar;
     sidebarToggle.addEventListener("click", () => this.toggleSidebar());
 
-    const homeBtn = document.createElement("button");
-    homeBtn.type = "button";
-    homeBtn.className = "icon-btn topbar-home-btn";
-    homeBtn.title = "Home";
-    homeBtn.setAttribute("aria-label", "Home");
-    homeBtn.innerHTML = brandLogoSvg(20);
-    homeBtn.addEventListener("click", () => void this.openHome());
-
     this.titleEl = document.createElement("button");
     this.titleEl.type = "button";
-    this.titleEl.className = "topbar-title";
-    this.titleEl.title = "Click to rename note";
-    this.titleEl.textContent = this.config.vaultName || "glowink";
+    this.titleEl.className = "topbar-title is-static";
+    this.titleEl.textContent = "Home";
     this.titleEl.addEventListener("click", () => {
       if (this.currentNote) {
         void this.promptRename(this.currentNote.path, false);
       }
     });
 
-    leftGroup.append(sidebarToggle, homeBtn, this.titleEl);
+    leftGroup.append(sidebarToggle, this.titleEl);
 
     const rightGroup = document.createElement("div");
     rightGroup.className = "topbar-right";
@@ -824,7 +822,8 @@ export class VaultApp {
 
       this.sidebar.setActivePath(note.path);
       this.infoDrawer.render(note);
-      this.renderTitle(note.path);
+      this.renderTitle(note.path, true);
+      this.updateDocumentTitle();
       this.updateDailyButtonTooltip();
       this.setSaveState("saved");
 
@@ -881,7 +880,8 @@ export class VaultApp {
     this.currentAssetPath = path;
     this.sidebar.setActivePath(path);
     this.infoDrawer.render(null);
-    this.renderTitle(path);
+    this.renderTitle(path, false);
+    this.updateDocumentTitle();
     this.setSaveState("saved");
 
     this.assetViewEl.innerHTML = "";
@@ -1092,7 +1092,10 @@ export class VaultApp {
     this.currentNote = null;
     this.currentAssetPath = null;
     this.sidebar.setActivePath("");
-    this.titleEl.textContent = this.config.vaultName || "glowink";
+    this.titleEl.textContent = "Home";
+    this.titleEl.title = "";
+    this.titleEl.classList.add("is-static");
+    this.updateDocumentTitle();
     this.infoDrawer.render(null);
     this.setSaveState("saved");
 
@@ -1286,10 +1289,12 @@ export class VaultApp {
     this.syncSurfaceVisibility();
   }
 
-  private renderTitle(path: string): void {
+  private renderTitle(path: string, renameable = true): void {
     const clean = path.replace(/\.md$/i, "");
     const parts = clean.split("/");
     this.titleEl.innerHTML = "";
+    this.titleEl.title = renameable ? "Click to rename note" : path;
+    this.titleEl.classList.toggle("is-static", !renameable);
     if (parts.length > 1) {
       const folder = document.createElement("span");
       folder.className = "title-folder";
@@ -1303,6 +1308,16 @@ export class VaultApp {
       name.className = "title-name";
       name.textContent = clean;
       this.titleEl.appendChild(name);
+    }
+  }
+
+  private updateDocumentTitle(): void {
+    const activePath = this.currentNote?.path ?? this.currentAssetPath;
+    if (activePath) {
+      const base = activePath.split("/").pop()?.replace(/\.md$/i, "") || activePath;
+      document.title = `${base} — glowink`;
+    } else {
+      document.title = "Home — glowink";
     }
   }
 
@@ -1741,8 +1756,7 @@ export class VaultApp {
 
   private applyVaultScope(): void {
     this.sidebar.setTree(scopeTreeToVault(this.tree, this.activeVault));
-    const activeCfg = this.getActiveVaultConfig();
-    document.title = activeCfg.label ? `${activeCfg.label} — glowink` : "glowink";
+    this.updateDocumentTitle();
     this.updateDailyButtonTooltip();
   }
 
@@ -1884,6 +1898,13 @@ export class VaultApp {
     const activeCfg = this.getActiveVaultConfig();
     const now = new Date();
     return [
+      {
+        title: "Home",
+        subtitle: "Return to the glowink home screen",
+        keywords: "home dashboard welcome start",
+        icon: brandLogoSvg(15),
+        onSelect: () => void this.openHome(),
+      },
       {
         title: `Today's Daily Note (${activeCfg.label})`,
         subtitle: previewDailyNotePath(activeCfg, now),

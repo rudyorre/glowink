@@ -1,5 +1,5 @@
 import { api } from "../api";
-import { icons } from "../icons";
+import { brandLogoSvg, icons } from "../icons";
 import { isImagePath, isPdfPath } from "../markdown";
 import type {
   AuthStatus,
@@ -13,6 +13,7 @@ import type {
 const EXPANDED_STORAGE_KEY = "glowink.expandedDirs";
 
 export interface SidebarCallbacks {
+  onOpenHome: () => void;
   onOpenNote: (path: string, line?: number) => void;
   onOpenAsset: (path: string) => void;
   onOpenDailyNote: () => void;
@@ -58,6 +59,19 @@ export class Sidebar {
   ) {
     this.expandedDirs = this.loadExpandedDirs();
     this.root.innerHTML = "";
+
+    // Brand header (click to return Home)
+    const brandBar = document.createElement("div");
+    brandBar.className = "sidebar-header";
+
+    const brandBtn = document.createElement("button");
+    brandBtn.type = "button";
+    brandBtn.className = "sidebar-brand";
+    brandBtn.title = "Home";
+    brandBtn.setAttribute("aria-label", "Home");
+    brandBtn.innerHTML = `${brandLogoSvg(20)}<span>glowink</span>`;
+    brandBtn.addEventListener("click", () => this.cb.onOpenHome());
+    brandBar.appendChild(brandBtn);
 
     // Tabs bar
     const tabsBar = document.createElement("div");
@@ -161,7 +175,7 @@ export class Sidebar {
     this.accountFooterEl.className = "account-footer";
 
     footer.append(this.gitFooterEl, this.accountFooterEl);
-    this.root.append(tabsBar, body, footer);
+    this.root.append(brandBar, tabsBar, body, footer);
   }
 
   setTab(tab: SidebarTab): void {

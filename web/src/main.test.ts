@@ -257,12 +257,18 @@ describe("Modal focus restoration", () => {
       expect(items).toEqual(["feat: home screen dashboard", "feat: glowink teal theme"]);
     });
 
-    // Clicking a recent note opens it, and clicking the topbar Home button returns home
+    // Clicking a recent note opens it, updates document.title, and sidebar brand Home button returns home
+    expect(document.title).toBe("Home — glowink");
+    expect(root.querySelector(".topbar-title")?.textContent).toBe("Home");
+
     root.querySelector<HTMLButtonElement>(".home-note-row")!.click();
     await vi.waitFor(() => expect(window.location.search).toBe("?note=README.md"));
+    expect(document.title).toBe("README — glowink");
 
-    root.querySelector<HTMLButtonElement>('button[aria-label="Home"]')!.click();
+    root.querySelector<HTMLButtonElement>('.sidebar-brand[aria-label="Home"]')!.click();
     await vi.waitFor(() => expect(window.location.search).toBe(""));
     expect(root.querySelector(".welcome-box")).not.toBeNull();
+    expect(document.title).toBe("Home — glowink");
+    expect(root.querySelector(".topbar-title")?.textContent).toBe("Home");
   });
 });
