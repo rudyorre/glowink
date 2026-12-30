@@ -31,6 +31,13 @@
   color: var(--accent-fg);
 }
 
+.btn-primary:disabled {
+  background: var(--bg-active);
+  border-color: var(--border);
+  color: var(--text-muted);
+  opacity: 0.72;
+}
+
 .btn-primary:hover:not(:disabled) {
   filter: brightness(0.94);
   background: var(--accent);

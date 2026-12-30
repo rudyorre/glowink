@@ -187,6 +187,12 @@ describe("Modal focus restoration", () => {
     expect(btnMousedown.defaultPrevented).toBe(true);
     settingsBtn.click();
     expect(document.querySelector(".settings-modal")).not.toBeNull();
+    const saveBtn = document.querySelector<HTMLButtonElement>('.settings-actions button[type="submit"]')!;
+    expect(saveBtn.disabled).toBe(true);
+    const lineNumToggle = document.querySelector<HTMLInputElement>('input[name="showLineNumber"]')!;
+    lineNumToggle.checked = false;
+    lineNumToggle.dispatchEvent(new Event("change"));
+    expect(saveBtn.disabled).toBe(false);
 
     document.querySelector<HTMLFormElement>(".settings-form")!.dispatchEvent(
       new Event("submit", { cancelable: true }),
