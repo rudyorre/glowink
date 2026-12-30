@@ -41,7 +41,7 @@ func Handler() http.Handler {
 		if err == nil && !info.IsDir() {
 			if strings.HasPrefix(clean, "assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			} else if clean == "index.html" {
+			} else if clean == "index.html" || clean == "favicon.svg" {
 				w.Header().Set("Cache-Control", "no-cache")
 			}
 			fileServer.ServeHTTP(w, r)
