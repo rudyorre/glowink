@@ -23,6 +23,14 @@ import {
 import { brandLogoSvg, icons } from "./icons";
 import { SaveStatusController, type SaveStatusView } from "./saveStatus";
 import {
+  DEFAULT_COLOR_THEME,
+  STORAGE_COLOR_THEME,
+  applyThemeAttributes,
+  resolveColorTheme,
+  type ColorThemeId,
+  type ThemeMode,
+} from "./themes";
+import {
   escapeHtml,
   extractExcalidrawTextPreview,
   isImagePath,
@@ -52,6 +60,7 @@ import {
   openQuickSwitcher,
   openSettingsDialog,
   type QuickSwitcherAction,
+  type SettingsTabId,
 } from "./ui/modal";
 import { PreviewPane } from "./ui/preview";
 import { Sidebar, type PlannedMove, type TreeSelectionItem } from "./ui/sidebar";
@@ -165,7 +174,8 @@ export class VaultApp {
   private saveState: SaveState = "saved";
   private excalidrawRawMode = false;
 
-  private theme: "light" | "dark" = "light";
+  private theme: ThemeMode = "light";
+  private colorTheme: ColorThemeId = DEFAULT_COLOR_THEME;
   private vimMode = true;
   private showLineNumber = true;
   private viewMode: ViewMode = "split";
@@ -231,10 +241,11 @@ export class VaultApp {
   async start(authNotice?: string): Promise<void> {
     // Apply saved theme immediately so login screen respects user preference
     const storedTheme = window.localStorage.getItem(STORAGE_THEME);
+    const storedColorTheme = resolveColorTheme(window.localStorage.getItem(STORAGE_COLOR_THEME));
     if (storedTheme === "dark" || storedTheme === "light") {
-      this.applyTheme(storedTheme);
+      this.applyTheme(storedTheme, storedColorTheme);
     } else {
-      this.applyTheme("light");
+      this.applyTheme("light", storedColorTheme);
     }
 
     try {
@@ -326,7 +337,8 @@ export class VaultApp {
         : this.config.theme === "dark"
           ? "dark"
           : "light";
-    this.applyTheme(this.theme);
+    this.colorTheme = resolveColorTheme(window.localStorage.getItem(STORAGE_COLOR_THEME));
+    this.applyTheme(this.theme, this.colorTheme);
 
     const storedVim = window.localStorage.getItem(STORAGE_VIM);
     this.vimMode = resolveInitialVimMode(this.config.vimMode, storedVim, isMobileDevice());
@@ -667,9 +679,10 @@ export class VaultApp {
     this.syncViewModeClasses();
   }
 
-  private applyTheme(theme: "light" | "dark"): void {
+  private applyTheme(theme: ThemeMode, colorTheme: ColorThemeId = this.colorTheme): void {
     this.theme = theme;
-    document.documentElement.dataset.theme = theme;
+    this.colorTheme = colorTheme;
+    applyThemeAttributes(theme, colorTheme);
   }
 
   private syncToolbarControls(): void {
@@ -1737,7 +1750,7 @@ export class VaultApp {
     }
   }
 
-  private async openSettings(): Promise<void> {
+  private async openSettings(initialTab?: SettingsTabId): Promise<void> {
     if (this.settingsOpen) return;
     if (this.closeQuickSwitcher) {
       this.closeQuickSwitcher();
@@ -1749,10 +1762,16 @@ export class VaultApp {
       await openSettingsDialog({
         configs,
         activeVault: this.activeVault,
+        themeMode: this.theme,
+        colorTheme: this.colorTheme,
         vimMode: this.vimMode,
         showLineNumber: this.showLineNumber,
         hideVimOption: isMobileDevice(),
         hotkeys: this.hotkeys,
+        initialTab,
+        onPreviewTheme: (mode, color) => {
+          applyThemeAttributes(mode, color);
+        },
         onSave: async (payload) => {
           const prevVault = this.activeVault;
           const existing = configs.find((c) => c.vault === payload.activeVault);
@@ -1788,6 +1807,19 @@ export class VaultApp {
             void this.refreshGitStatus();
           }
 
+          const themeChanged =
+            payload.themeMode !== this.theme || payload.colorTheme !== this.colorTheme;
+          if (themeChanged) {
+            this.applyTheme(payload.themeMode, payload.colorTheme);
+            try {
+              window.localStorage.setItem(STORAGE_THEME, this.theme);
+              window.localStorage.setItem(STORAGE_COLOR_THEME, this.colorTheme);
+            } catch {
+              // Ignore storage errors
+            }
+            this.syncToolbarControls();
+          }
+
           const vimChanged = payload.vimMode !== this.vimMode;
           if (vimChanged) {
             this.vimMode = payload.vimMode;
@@ -1818,7 +1850,7 @@ export class VaultApp {
           }
           this.applyVaultScope();
 
-          if (dailyChanged || vimChanged || lineNumChanged || shortcutsChanged) {
+          if (dailyChanged || themeChanged || vimChanged || lineNumChanged || shortcutsChanged) {
             showToast("Settings saved", "success");
           } else if (prevVault !== this.activeVault) {
             const label = this.getActiveVaultConfig().label;
@@ -1890,8 +1922,15 @@ export class VaultApp {
         onSelect: () => void this.promptNewFolder(this.activeVault || undefined),
       },
       {
+        title: "Change Theme",
+        subtitle: "Pick a color theme & light/dark mode",
+        keywords: "theme color appearance dark light nord catppuccin obsidian solarized forest glowink",
+        icon: this.theme === "dark" ? icons.sun : icons.moon,
+        onSelect: () => void this.openSettings("appearance"),
+      },
+      {
         title: "Settings",
-        subtitle: "Vault, Daily Notes & Editor preferences",
+        subtitle: "Vault, Appearance, Daily Notes & Editor preferences",
         keywords: "settings preferences config vault subvault daily notes vim line numbers editor",
         icon: icons.settings,
         onSelect: () => void this.openSettings(),
