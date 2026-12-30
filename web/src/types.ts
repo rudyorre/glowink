@@ -35,6 +35,19 @@ export interface SaveDailyNoteConfigResponse {
   dailyNotes: DailyNoteConfig[];
 }
 
+export type HotkeyModifier = "Mod" | "Ctrl" | "Meta" | "Alt" | "Shift";
+
+export interface HotkeyBinding {
+  modifiers: HotkeyModifier[];
+  key: string;
+}
+
+export type HotkeysMap = Record<string, HotkeyBinding[] | null>;
+
+export interface SaveHotkeysResponse {
+  hotkeys: Record<string, HotkeyBinding[]>;
+}
+
 export interface VaultConfig {
   vaultName: string;
   vimMode: boolean;
@@ -46,6 +59,7 @@ export interface VaultConfig {
   version?: string;
   repoUrl?: string;
   dailyNotes?: DailyNoteConfig[];
+  hotkeys?: Record<string, HotkeyBinding[]>;
 }
 
 export interface ChangelogRelease {

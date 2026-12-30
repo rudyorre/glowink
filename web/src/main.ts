@@ -9,6 +9,17 @@ import {
   scopeTreeToVault,
 } from "./daily";
 import { NoteEditor, resolveInitialVimMode } from "./editor";
+import {
+  buildHotkeysPayload,
+  defaultHotkeys,
+  detectMacPlatform,
+  formatCommandHotkey,
+  hotkeysChanged,
+  matchHotkeyCommand,
+  resolveHotkeys,
+  type HotkeyCommandId,
+  type ResolvedHotkeys,
+} from "./hotkeys";
 import { brandLogoSvg, icons } from "./icons";
 import { SaveStatusController, type SaveStatusView } from "./saveStatus";
 import {
@@ -203,6 +214,8 @@ export class VaultApp {
   private infoEl!: HTMLElement;
   private scrimEl!: HTMLElement;
   private titleEl!: HTMLButtonElement;
+  private sidebarToggleBtn!: HTMLButtonElement;
+  private qsBtn!: HTMLButtonElement;
   private statusPillEl!: HTMLButtonElement;
   private conflictBannerEl!: HTMLElement;
   private excalidrawBannerEl!: HTMLElement;
@@ -220,6 +233,8 @@ export class VaultApp {
   private mobileMediaQuery: MediaQueryList | null = null;
   private mobileMediaBound = (e: MediaQueryListEvent) => this.handleViewportChange(e.matches);
 
+  private hotkeys: ResolvedHotkeys = defaultHotkeys();
+  private isMac = detectMacPlatform();
   private sidebar!: Sidebar;
   private infoDrawer!: InfoDrawer;
   private editor!: NoteEditor;
@@ -325,6 +340,7 @@ export class VaultApp {
       this.config = { ...DEFAULT_CONFIG };
     }
 
+    this.hotkeys = resolveHotkeys(this.config.hotkeys);
     document.title = this.config.vaultName ? `${this.config.vaultName} — glowink` : "glowink";
 
     this.activeVault = resolveActiveVault(
@@ -439,13 +455,12 @@ export class VaultApp {
     const leftGroup = document.createElement("div");
     leftGroup.className = "topbar-left";
 
-    const sidebarToggle = document.createElement("button");
-    sidebarToggle.type = "button";
-    sidebarToggle.className = "icon-btn";
-    sidebarToggle.title = "Toggle sidebar (⌘⇧B)";
-    sidebarToggle.setAttribute("aria-label", "Toggle sidebar");
-    sidebarToggle.innerHTML = icons.sidebar;
-    sidebarToggle.addEventListener("click", () => this.toggleSidebar());
+    this.sidebarToggleBtn = document.createElement("button");
+    this.sidebarToggleBtn.type = "button";
+    this.sidebarToggleBtn.className = "icon-btn";
+    this.sidebarToggleBtn.setAttribute("aria-label", "Toggle sidebar");
+    this.sidebarToggleBtn.innerHTML = icons.sidebar;
+    this.sidebarToggleBtn.addEventListener("click", () => this.toggleSidebar());
 
     this.titleEl = document.createElement("button");
     this.titleEl.type = "button";
@@ -457,7 +472,7 @@ export class VaultApp {
       }
     });
 
-    leftGroup.append(sidebarToggle, this.titleEl);
+    leftGroup.append(this.sidebarToggleBtn, this.titleEl);
 
     const rightGroup = document.createElement("div");
     rightGroup.className = "topbar-right";
@@ -466,7 +481,6 @@ export class VaultApp {
     this.statusPillEl = document.createElement("button");
     this.statusPillEl.type = "button";
     this.statusPillEl.className = "status-pill is-saved is-hidden";
-    this.statusPillEl.title = "Save note (⌘S)";
     this.statusPillEl.addEventListener("click", () => {
       if (this.currentNote && this.saveState !== "conflict") {
         void this.saveCurrentNote();
@@ -477,20 +491,18 @@ export class VaultApp {
     this.dailyBtn = document.createElement("button");
     this.dailyBtn.type = "button";
     this.dailyBtn.className = "icon-btn";
-    this.dailyBtn.title = "Today's daily note (⌘⇧D)";
     this.dailyBtn.setAttribute("aria-label", "Today's daily note");
     this.dailyBtn.innerHTML = icons.calendar;
     this.dailyBtn.addEventListener("click", () => void this.handleOpenDailyNote());
 
     // Quick Switcher button
-    const qsBtn = document.createElement("button");
-    qsBtn.type = "button";
-    qsBtn.className = "icon-btn";
-    qsBtn.title = "Quick Switcher (⌘K)";
-    qsBtn.setAttribute("aria-label", "Quick Switcher");
-    qsBtn.innerHTML = icons.command;
-    qsBtn.addEventListener("mousedown", (e) => e.preventDefault());
-    qsBtn.addEventListener("click", () => this.openSwitcher());
+    this.qsBtn = document.createElement("button");
+    this.qsBtn.type = "button";
+    this.qsBtn.className = "icon-btn";
+    this.qsBtn.setAttribute("aria-label", "Quick Switcher");
+    this.qsBtn.innerHTML = icons.command;
+    this.qsBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    this.qsBtn.addEventListener("click", () => this.openSwitcher());
 
     // View mode segmented control
     const modeGroup = document.createElement("div");
@@ -507,7 +519,6 @@ export class VaultApp {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `mode-btn mode-${def.mode}`;
-      btn.title = `${def.label} view (⌘E)`;
       btn.setAttribute("aria-label", `${def.label} view`);
       btn.innerHTML = `${def.icon}<span class="mode-label">${def.label}</span>`;
       btn.addEventListener("click", () => this.setViewMode(def.mode));
@@ -527,7 +538,6 @@ export class VaultApp {
     this.settingsBtn = document.createElement("button");
     this.settingsBtn.type = "button";
     this.settingsBtn.className = "icon-btn";
-    this.settingsBtn.title = "Settings (⌘,)";
     this.settingsBtn.setAttribute("aria-label", "Settings");
     this.settingsBtn.innerHTML = icons.settings;
     this.settingsBtn.addEventListener("mousedown", (e) => e.preventDefault());
@@ -545,7 +555,7 @@ export class VaultApp {
     rightGroup.append(
       this.statusPillEl,
       this.dailyBtn,
-      qsBtn,
+      this.qsBtn,
       modeGroup,
       this.themeBtn,
       this.settingsBtn,
@@ -696,8 +706,41 @@ export class VaultApp {
     this.themeBtn.title = this.theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
     this.sidebar.setTheme(this.theme);
 
-    this.updateDailyButtonTooltip();
+    this.syncHotkeyLabels();
     this.infoBtn.classList.toggle("is-active", this.infoOpen);
+  }
+
+  private hotkeyHint(id: HotkeyCommandId): string {
+    return formatCommandHotkey(this.hotkeys, id, this.isMac);
+  }
+
+  private withHotkey(label: string, id: HotkeyCommandId): string {
+    const key = this.hotkeyHint(id);
+    return key ? `${label} (${key})` : label;
+  }
+
+  private syncHotkeyLabels(): void {
+    if (this.sidebarToggleBtn) {
+      this.sidebarToggleBtn.title = this.withHotkey("Toggle sidebar", "app:toggle-left-sidebar");
+    }
+    if (this.qsBtn) {
+      this.qsBtn.title = this.withHotkey("Quick Switcher", "switcher:open");
+    }
+    if (this.statusPillEl) {
+      this.statusPillEl.title = this.withHotkey("Save note", "editor:save-file");
+    }
+    if (this.settingsBtn) {
+      this.settingsBtn.title = this.withHotkey("Settings", "app:open-settings");
+    }
+    const modeLabels: Record<ViewMode, string> = {
+      edit: "Edit view",
+      split: "Split view",
+      preview: "Preview view",
+    };
+    for (const [mode, btn] of this.viewModeBtns.entries()) {
+      btn.title = this.withHotkey(modeLabels[mode], "markdown:toggle-preview");
+    }
+    this.updateDailyButtonTooltip();
   }
 
   private syncLayoutClasses(): void {
@@ -1180,7 +1223,7 @@ export class VaultApp {
     const qsBtn = document.createElement("button");
     qsBtn.type = "button";
     qsBtn.className = "btn btn-primary";
-    qsBtn.textContent = "Quick Switcher (⌘K)";
+    qsBtn.textContent = this.withHotkey("Quick Switcher", "switcher:open");
     qsBtn.addEventListener("click", () => this.openSwitcher());
 
     const dailyBtn = document.createElement("button");
@@ -1299,14 +1342,16 @@ export class VaultApp {
     // Subtle Keyboard Shortcut Strip
     const shortcuts = document.createElement("div");
     shortcuts.className = "home-shortcuts";
-    const defs: Array<[string, string]> = [
-      ["⌘K", "Switcher"],
-      ["⌘⇧D", "Daily"],
-      ["⌘⇧B", "Sidebar"],
-      ["⌘E", "View"],
-      ["⌘,", "Settings"],
+    const stripCmds: Array<[HotkeyCommandId, string]> = [
+      ["switcher:open", "Switcher"],
+      ["daily-notes", "Daily"],
+      ["app:toggle-left-sidebar", "Sidebar"],
+      ["markdown:toggle-preview", "View"],
+      ["app:open-settings", "Settings"],
     ];
-    for (const [key, label] of defs) {
+    for (const [cmdId, label] of stripCmds) {
+      const key = this.hotkeyHint(cmdId);
+      if (!key) continue;
       const item = document.createElement("span");
       item.className = "home-shortcut-item";
       const kbd = document.createElement("kbd");
@@ -1931,7 +1976,7 @@ export class VaultApp {
   private updateDailyButtonTooltip(): void {
     if (!this.dailyBtn) return;
     const activeCfg = this.getActiveVaultConfig();
-    this.dailyBtn.title = `Today's daily note (${activeCfg.label}) (⌘⇧D)`;
+    this.dailyBtn.title = this.withHotkey(`Today's daily note (${activeCfg.label})`, "daily-notes");
   }
 
   private isEditorVisible(): boolean {
@@ -1963,6 +2008,7 @@ export class VaultApp {
         vimMode: this.vimMode,
         showLineNumber: this.showLineNumber,
         hideVimOption: isMobileDevice(),
+        hotkeys: this.hotkeys,
         onSave: async (payload) => {
           const prevVault = this.activeVault;
           const existing = configs.find((c) => c.vault === payload.activeVault);
@@ -1983,6 +2029,18 @@ export class VaultApp {
               template: normTemplate,
             });
             this.config.dailyNotes = res.dailyNotes;
+            void this.refreshGitStatus();
+          }
+
+          const shortcutsChanged = hotkeysChanged(this.hotkeys, payload.hotkeys);
+          if (shortcutsChanged) {
+            const res = await api.saveHotkeys(buildHotkeysPayload(payload.hotkeys));
+            this.config.hotkeys = res.hotkeys;
+            this.hotkeys = resolveHotkeys(res.hotkeys);
+            this.syncHotkeyLabels();
+            if (!this.currentNote && !this.currentAssetPath) {
+              this.renderWelcome();
+            }
             void this.refreshGitStatus();
           }
 
@@ -2016,7 +2074,7 @@ export class VaultApp {
           }
           this.applyVaultScope();
 
-          if (dailyChanged || vimChanged || lineNumChanged) {
+          if (dailyChanged || vimChanged || lineNumChanged || shortcutsChanged) {
             showToast("Settings saved", "success");
           } else if (prevVault !== this.activeVault) {
             const label = this.getActiveVaultConfig().label;
@@ -2202,6 +2260,8 @@ export class VaultApp {
   }
 
   private handleGlobalKeydown(e: KeyboardEvent): void {
+    if (this.settingsOpen) return;
+
     if (
       e.key === "Escape" &&
       !e.metaKey &&
@@ -2209,7 +2269,6 @@ export class VaultApp {
       !e.altKey &&
       !this.editor.hasFocus() &&
       !this.closeQuickSwitcher &&
-      !this.settingsOpen &&
       this.sidebar.hasSelection()
     ) {
       e.preventDefault();
@@ -2217,58 +2276,36 @@ export class VaultApp {
       return;
     }
 
-    const mod = e.metaKey || e.ctrlKey;
-    if (!mod) return;
-    const key = e.key.toLowerCase();
+    const cmd = matchHotkeyCommand(e, this.hotkeys, this.isMac);
+    if (!cmd) return;
 
-    if ((key === "k" || key === "p") && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      this.openSwitcher();
-      return;
-    }
+    e.preventDefault();
+    e.stopPropagation();
 
-    if (key === "f" && e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      this.sidebarOpen = true;
-      this.syncLayoutClasses();
-      this.sidebar.focusSearch();
-      return;
-    }
-
-    if (key === "b" && e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      this.toggleSidebar();
-      return;
-    }
-
-    if (key === "d" && e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      void this.handleOpenDailyNote();
-      return;
-    }
-
-    if (key === "s" && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      void this.saveCurrentNote();
-      return;
-    }
-
-    if (key === "e" && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      this.cycleViewMode();
-      return;
-    }
-
-    if (key === "," && !e.shiftKey && !e.altKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      void this.openSettings();
+    switch (cmd) {
+      case "switcher:open":
+        this.openSwitcher();
+        break;
+      case "global-search:open":
+        this.sidebarOpen = true;
+        this.syncLayoutClasses();
+        this.sidebar.focusSearch();
+        break;
+      case "app:toggle-left-sidebar":
+        this.toggleSidebar();
+        break;
+      case "daily-notes":
+        void this.handleOpenDailyNote();
+        break;
+      case "editor:save-file":
+        void this.saveCurrentNote();
+        break;
+      case "markdown:toggle-preview":
+        this.cycleViewMode();
+        break;
+      case "app:open-settings":
+        void this.openSettings();
+        break;
     }
   }
 

@@ -5,6 +5,16 @@ import {
   scopeFilesToVault,
   splitDailyNotePath,
 } from "../daily";
+import {
+  HOTKEY_COMMANDS,
+  cloneBindings,
+  defaultHotkeys,
+  detectMacPlatform,
+  formatHotkey,
+  hotkeyFromKeyboardEvent,
+  type HotkeyCommandId,
+  type ResolvedHotkeys,
+} from "../hotkeys";
 import { icons } from "../icons";
 import type { DailyNoteConfig, FileEntry } from "../types";
 
@@ -663,6 +673,7 @@ export interface SettingsSavePayload {
   template: string;
   vimMode: boolean;
   showLineNumber: boolean;
+  hotkeys: ResolvedHotkeys;
 }
 
 export interface SettingsDialogOptions {
@@ -671,6 +682,7 @@ export interface SettingsDialogOptions {
   vimMode: boolean;
   showLineNumber: boolean;
   hideVimOption?: boolean;
+  hotkeys?: ResolvedHotkeys;
   onSave: (payload: SettingsSavePayload) => Promise<void>;
 }
 
@@ -812,6 +824,94 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       opts.showLineNumber,
     );
 
+    // Shortcuts section
+    const isMac = detectMacPlatform();
+    const draftHotkeys: ResolvedHotkeys = opts.hotkeys
+      ? (Object.fromEntries(
+          HOTKEY_COMMANDS.map((def) => [def.id, cloneBindings(opts.hotkeys![def.id] ?? [])]),
+        ) as ResolvedHotkeys)
+      : defaultHotkeys();
+
+    const hotkeysHeaderRow = document.createElement("div");
+    hotkeysHeaderRow.className = "settings-section-row";
+
+    const hotkeysHeading = document.createElement("div");
+    hotkeysHeading.className = "settings-section-title";
+    hotkeysHeading.textContent = "Shortcuts";
+
+    const resetHotkeysBtn = document.createElement("button");
+    resetHotkeysBtn.type = "button";
+    resetHotkeysBtn.className = "settings-link-btn";
+    resetHotkeysBtn.textContent = "Reset defaults";
+
+    hotkeysHeaderRow.append(hotkeysHeading, resetHotkeysBtn);
+
+    const hotkeysHint = document.createElement("p");
+    hotkeysHint.className = "settings-hint";
+    hotkeysHint.textContent =
+      "Saved to .obsidian/glowink-hotkeys.json. Click a shortcut to record, or Backspace to clear.";
+
+    const hotkeysList = document.createElement("div");
+    hotkeysList.className = "settings-hotkeys-list";
+
+    let recordingCmd: HotkeyCommandId | null = null;
+    const hotkeyPillBtns = new Map<HotkeyCommandId, HTMLButtonElement>();
+
+    const renderHotkeyPills = () => {
+      for (const def of HOTKEY_COMMANDS) {
+        const btn = hotkeyPillBtns.get(def.id);
+        if (!btn) continue;
+        const isRecording = recordingCmd === def.id;
+        btn.classList.toggle("is-recording", isRecording);
+        if (isRecording) {
+          btn.textContent = "Press keys…";
+          btn.classList.remove("is-unset");
+        } else {
+          const first = draftHotkeys[def.id]?.[0];
+          if (first) {
+            btn.textContent = formatHotkey(first, isMac);
+            btn.classList.remove("is-unset");
+          } else {
+            btn.textContent = "Unset";
+            btn.classList.add("is-unset");
+          }
+        }
+      }
+    };
+
+    for (const def of HOTKEY_COMMANDS) {
+      const row = document.createElement("div");
+      row.className = "settings-hotkey-row";
+
+      const labelEl = document.createElement("span");
+      labelEl.className = "settings-hotkey-label";
+      labelEl.textContent = def.label;
+
+      const pillBtn = document.createElement("button");
+      pillBtn.type = "button";
+      pillBtn.className = "hotkey-pill";
+      pillBtn.dataset.command = def.id;
+      pillBtn.setAttribute("aria-label", `Shortcut for ${def.label}`);
+      pillBtn.addEventListener("click", () => {
+        recordingCmd = recordingCmd === def.id ? null : def.id;
+        renderHotkeyPills();
+      });
+
+      hotkeyPillBtns.set(def.id, pillBtn);
+      row.append(labelEl, pillBtn);
+      hotkeysList.appendChild(row);
+    }
+
+    resetHotkeysBtn.addEventListener("click", () => {
+      recordingCmd = null;
+      const defs = defaultHotkeys();
+      for (const def of HOTKEY_COMMANDS) {
+        draftHotkeys[def.id] = cloneBindings(defs[def.id]);
+      }
+      renderHotkeyPills();
+    });
+    renderHotkeyPills();
+
     const errorEl = document.createElement("div");
     errorEl.className = "settings-error is-hidden";
     errorEl.setAttribute("role", "alert");
@@ -844,6 +944,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       editorHeading,
       ...(opts.hideVimOption ? [] : [vimToggle.row]),
       lineNumToggle.row,
+      ...(opts.hideVimOption ? [] : [hotkeysHeaderRow, hotkeysHint, hotkeysList]),
       errorEl,
       actions,
     );
@@ -901,6 +1002,29 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     };
 
     const onKey = (e: KeyboardEvent) => {
+      if (recordingCmd) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          recordingCmd = null;
+          renderHotkeyPills();
+          return;
+        }
+        if ((e.key === "Backspace" || e.key === "Delete") && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          draftHotkeys[recordingCmd] = [];
+          recordingCmd = null;
+          renderHotkeyPills();
+          return;
+        }
+        const recorded = hotkeyFromKeyboardEvent(e, isMac);
+        if (recorded) {
+          draftHotkeys[recordingCmd] = [recorded];
+          recordingCmd = null;
+          renderHotkeyPills();
+        }
+        return;
+      }
+
       if (e.key === "Escape" && !saving) {
         e.preventDefault();
         e.stopPropagation();
@@ -939,6 +1063,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
           template: templateInput.value.trim(),
           vimMode: opts.hideVimOption ? opts.vimMode : vimToggle.input.checked,
           showLineNumber: lineNumToggle.input.checked,
+          hotkeys: draftHotkeys,
         });
         finish(true);
       } catch (err) {

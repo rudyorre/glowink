@@ -139,8 +139,8 @@ describe("Modal focus restoration", () => {
     cmContent.focus();
     expect(cmContent.contains(document.activeElement)).toBe(true);
 
-    // Open Quick Switcher with Cmd+K
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
+    // Open Quick Switcher with Mod+K (Ctrl+K on non-Mac jsdom)
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true }));
     expect(document.querySelector(".quick-switcher")).not.toBeNull();
     expect(document.activeElement).toBe(document.querySelector(".qs-input"));
 
@@ -149,8 +149,8 @@ describe("Modal focus restoration", () => {
     expect(document.querySelector(".quick-switcher")).toBeNull();
     expect(cmContent.contains(document.activeElement)).toBe(true);
 
-    // Re-open with Cmd+K and close via backdrop mousedown -> focus returns to editor and mousedown is prevented
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
+    // Re-open with Mod+K and close via backdrop mousedown -> focus returns to editor and mousedown is prevented
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true }));
     const backdrop = document.querySelector<HTMLElement>(".modal-backdrop")!;
     const mousedown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
     backdrop.dispatchEvent(mousedown);
@@ -158,15 +158,15 @@ describe("Modal focus restoration", () => {
     expect(document.querySelector(".quick-switcher")).toBeNull();
     expect(cmContent.contains(document.activeElement)).toBe(true);
 
-    // Re-open with Cmd+K and close via Cmd+K toggle -> focus returns to editor
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
+    // Re-open with Mod+K and close via Mod+K toggle -> focus returns to editor
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true }));
     expect(document.querySelector(".quick-switcher")).not.toBeNull();
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true }));
     expect(document.querySelector(".quick-switcher")).toBeNull();
     expect(cmContent.contains(document.activeElement)).toBe(true);
   });
 
-  it("restores focus to the notes editor when closing Settings (Esc, Save, backdrop, or via Cmd+K)", async () => {
+  it("restores focus to the notes editor when closing Settings (Esc, Save, backdrop, or via Mod+K)", async () => {
     const mounted = await mountTestApp();
     app = mounted.app;
     const { root, cmContent } = mounted;
@@ -174,8 +174,8 @@ describe("Modal focus restoration", () => {
     cmContent.focus();
     expect(cmContent.contains(document.activeElement)).toBe(true);
 
-    // Open Settings with Cmd+, and close via Escape
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", metaKey: true, bubbles: true }));
+    // Open Settings with Alt+, and close via Escape
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", code: "Comma", altKey: true, bubbles: true }));
     expect(document.querySelector(".settings-modal")).not.toBeNull();
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await vi.waitFor(() => expect(cmContent.contains(document.activeElement)).toBe(true));
@@ -195,7 +195,7 @@ describe("Modal focus restoration", () => {
     await vi.waitFor(() => expect(cmContent.contains(document.activeElement)).toBe(true));
 
     // Open Settings from Quick Switcher action -> close Settings via backdrop -> editor regains focus
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true }));
     const qsInput = document.querySelector<HTMLInputElement>(".qs-input")!;
     qsInput.value = "settings";
     qsInput.dispatchEvent(new Event("input"));
@@ -219,16 +219,53 @@ describe("Modal focus restoration", () => {
     expect(cmContent.contains(document.activeElement)).toBe(false);
 
     // Quick Switcher open & close
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true }));
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(cmContent.contains(document.activeElement)).toBe(false);
 
     // Settings open & close
     sidebarBtn.focus();
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", metaKey: true, bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", code: "Comma", altKey: true, bubbles: true }));
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await vi.waitFor(() => expect(document.querySelector(".settings-modal")).toBeNull());
     expect(cmContent.contains(document.activeElement)).toBe(false);
+  });
+
+  it("records and saves custom shortcuts from Settings and applies them immediately", async () => {
+    const saveHotkeysSpy = vi.spyOn(api, "saveHotkeys").mockResolvedValue({
+      hotkeys: {
+        "app:toggle-left-sidebar": [{ modifiers: ["Alt"], key: "B" }],
+      },
+    });
+    const mounted = await mountTestApp();
+    app = mounted.app;
+    const { root } = mounted;
+
+    // Open Settings via Alt+,
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", code: "Comma", altKey: true, bubbles: true }));
+    const sidebarPill = document.querySelector<HTMLButtonElement>(
+      '.hotkey-pill[data-command="app:toggle-left-sidebar"]',
+    )!;
+    sidebarPill.click();
+    expect(sidebarPill.classList.contains("is-recording")).toBe(true);
+
+    // Record Alt+B
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "b", code: "KeyB", altKey: true, bubbles: true }));
+    expect(sidebarPill.classList.contains("is-recording")).toBe(false);
+    expect(sidebarPill.textContent).toBe("Alt+B");
+
+    document.querySelector<HTMLFormElement>(".settings-form")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await vi.waitFor(() => expect(document.querySelector(".settings-modal")).toBeNull());
+    expect(saveHotkeysSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        "app:toggle-left-sidebar": [{ modifiers: ["Alt"], key: "B" }],
+      }),
+    );
+
+    const sidebarToggle = root.querySelector<HTMLButtonElement>('button[aria-label="Toggle sidebar"]')!;
+    expect(sidebarToggle.title).toContain("Alt+B");
   });
 
   it("uses glowink CSS accent instead of overriding --accent from Obsidian appearance.json", async () => {
