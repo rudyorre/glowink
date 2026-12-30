@@ -101,10 +101,20 @@ function formatShortAge(iso: string): string {
   return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function releaseHref(repoUrl: string, version: string): string {
+export function releaseHref(repoUrl: string, version: string): string {
   const base = (repoUrl || "https://github.com/rudyorre/glowink").replace(/\/+$/, "");
-  if (/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
-    return `${base}/releases/tag/${encodeURIComponent(version)}`;
+  const clean = version.trim().replace(/-dirty$/i, "");
+  const describeMatch = /^(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(\d+)-g([0-9a-f]{7,40})$/i.exec(clean);
+  if (describeMatch) {
+    const [, tag, , sha] = describeMatch;
+    return `${base}/compare/${encodeURIComponent(tag)}...${encodeURIComponent(sha)}`;
+  }
+  const shaMatch = /^([0-9a-f]{7,40})$/i.exec(clean);
+  if (shaMatch) {
+    return `${base}/commit/${encodeURIComponent(shaMatch[1])}`;
+  }
+  if (/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(clean)) {
+    return `${base}/releases/tag/${encodeURIComponent(clean)}`;
   }
   return `${base}/releases`;
 }

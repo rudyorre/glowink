@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
-import { VaultApp } from "./main";
+import { VaultApp, releaseHref } from "./main";
 
 function mockBrowserApis(): void {
   Object.defineProperty(window, "matchMedia", {
@@ -270,5 +270,25 @@ describe("Modal focus restoration", () => {
     expect(root.querySelector(".welcome-box")).not.toBeNull();
     expect(document.title).toBe("Home — glowink");
     expect(root.querySelector(".topbar-title")?.textContent).toBe("Home");
+  });
+});
+
+describe("releaseHref", () => {
+  const repo = "https://github.com/rudyorre/glowink";
+
+  it("links exact SemVer tags to the GitHub release page", () => {
+    expect(releaseHref(repo, "v0.1.0")).toBe(`${repo}/releases/tag/v0.1.0`);
+    expect(releaseHref(repo, "v0.1.0-dirty")).toBe(`${repo}/releases/tag/v0.1.0`);
+    expect(releaseHref(repo, "v1.2.3-rc.1")).toBe(`${repo}/releases/tag/v1.2.3-rc.1`);
+  });
+
+  it("links git-describe dev builds to a compare view against the last tag", () => {
+    expect(releaseHref(repo, "v0.1.0-1-ga194814")).toBe(`${repo}/compare/v0.1.0...a194814`);
+    expect(releaseHref(repo, "v0.1.0-3-ga194814-dirty")).toBe(`${repo}/compare/v0.1.0...a194814`);
+  });
+
+  it("links bare commit SHAs to the commit page and dev builds to releases", () => {
+    expect(releaseHref(repo, "a194814")).toBe(`${repo}/commit/a194814`);
+    expect(releaseHref(repo, "dev")).toBe(`${repo}/releases`);
   });
 });
