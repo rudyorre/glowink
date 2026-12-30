@@ -10,6 +10,7 @@ import type {
   GitPullResponse,
   GitStatusResponse,
   GitSyncResponse,
+  GraphResponse,
   HotkeysMap,
   NoteResponse,
   RenameResponse,
@@ -218,6 +219,10 @@ export const api = {
 
   getTags(): Promise<TagsResponse> {
     return request<TagsResponse>("/api/tags");
+  },
+
+  getGraph(): Promise<GraphResponse> {
+    return request<GraphResponse>("/api/graph");
   },
 
   resolve(target: string, from = ""): Promise<ResolveResponse> {

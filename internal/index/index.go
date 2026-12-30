@@ -76,6 +76,28 @@ type ResolveResponse struct {
 	Candidates []string `json:"candidates"`
 }
 
+// GraphNode represents a markdown note vertex in GET /api/graph.
+type GraphNode struct {
+	ID        string   `json:"id"`
+	Path      string   `json:"path"`
+	Name      string   `json:"name"`
+	Folder    string   `json:"folder"`
+	Tags      []string `json:"tags"`
+	LinkCount int      `json:"linkCount"`
+}
+
+// GraphEdge represents a resolved note-to-note wikilink in GET /api/graph.
+type GraphEdge struct {
+	Source string `json:"source"`
+	Target string `json:"target"`
+}
+
+// GraphResponse matches GET /api/graph.
+type GraphResponse struct {
+	Nodes []GraphNode `json:"nodes"`
+	Edges []GraphEdge `json:"edges"`
+}
+
 // NoteMeta holds parsed metadata & resolved links/backlinks returned alongside GET /api/note.
 type NoteMeta struct {
 	IsExcalidraw bool
@@ -1000,6 +1022,75 @@ func (idx *Index) Tags() []TagCount {
 		return strings.ToLower(out[i].Tag) < strings.ToLower(out[j].Tag)
 	})
 	return out
+}
+
+// Graph returns the note link graph (nodes + deduplicated resolved note-to-note edges).
+func (idx *Index) Graph() GraphResponse {
+	idx.RefreshIfStale()
+
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+
+	notePaths := make([]string, 0, len(idx.notes))
+	for p := range idx.notes {
+		notePaths = append(notePaths, p)
+	}
+	sort.Strings(notePaths)
+
+	degree := make(map[string]int, len(notePaths))
+	type edgeKey struct{ src, dst string }
+	seenEdges := make(map[edgeKey]struct{})
+	edges := make([]GraphEdge, 0)
+
+	for _, p := range notePaths {
+		n := idx.notes[p]
+		for _, l := range n.Links {
+			target := l.ResolvedPath
+			if target == "" || target == p {
+				continue
+			}
+			if _, ok := idx.notes[target]; !ok {
+				continue // skip asset embeds; graph shows note-to-note connections
+			}
+			ek := edgeKey{src: p, dst: target}
+			if _, dup := seenEdges[ek]; dup {
+				continue
+			}
+			seenEdges[ek] = struct{}{}
+			edges = append(edges, GraphEdge{Source: p, Target: target})
+			degree[p]++
+			degree[target]++
+		}
+	}
+
+	sort.Slice(edges, func(i, j int) bool {
+		if edges[i].Source != edges[j].Source {
+			return edges[i].Source < edges[j].Source
+		}
+		return edges[i].Target < edges[j].Target
+	})
+
+	nodes := make([]GraphNode, 0, len(notePaths))
+	for _, p := range notePaths {
+		n := idx.notes[p]
+		folder := path.Dir(p)
+		if folder == "." {
+			folder = ""
+		}
+		nodes = append(nodes, GraphNode{
+			ID:        p,
+			Path:      p,
+			Name:      n.Basename,
+			Folder:    folder,
+			Tags:      cloneSlice(n.Parsed.Tags),
+			LinkCount: degree[p],
+		})
+	}
+
+	return GraphResponse{
+		Nodes: nodes,
+		Edges: edges,
+	}
 }
 
 // Resolve resolves an Obsidian wikilink/embed target using indexed vault files.

@@ -71,10 +71,11 @@ func New(v *vault.Vault, idx *index.Index, authMgr *auth.Manager, gitClient *git
 	mux.HandleFunc("GET /api/asset", s.handleGetAsset)
 	mux.HandleFunc("POST /api/asset", s.handlePostAsset)
 
-	// Search, Quick Switcher, Tags & Resolution
+	// Search, Quick Switcher, Tags, Graph & Resolution
 	mux.HandleFunc("GET /api/files", s.handleFiles)
 	mux.HandleFunc("GET /api/search", s.handleSearch)
 	mux.HandleFunc("GET /api/tags", s.handleTags)
+	mux.HandleFunc("GET /api/graph", s.handleGraph)
 	mux.HandleFunc("GET /api/resolve", s.handleResolve)
 
 	// Git Sync
@@ -154,6 +155,10 @@ func (s *Server) handlePutHotkeys(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTree(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.index.Tree())
+}
+
+func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.index.Graph())
 }
 
 func (s *Server) handleGetNote(w http.ResponseWriter, r *http.Request) {

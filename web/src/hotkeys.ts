@@ -4,6 +4,7 @@ export type HotkeyCommandId =
   | "switcher:open"
   | "app:toggle-left-sidebar"
   | "daily-notes"
+  | "graph:open"
   | "app:open-settings"
   | "global-search:open"
   | "markdown:toggle-preview"
@@ -34,6 +35,12 @@ export const HOTKEY_COMMANDS: readonly HotkeyCommandDef[] = [
     label: "Today's Daily Note",
     shortLabel: "Daily",
     defaultBindings: [{ modifiers: ["Alt"], key: "D" }],
+  },
+  {
+    id: "graph:open",
+    label: "Graph View",
+    shortLabel: "Graph",
+    defaultBindings: [{ modifiers: ["Alt"], key: "G" }],
   },
   {
     id: "app:open-settings",

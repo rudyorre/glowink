@@ -6,6 +6,7 @@ export interface InfoDrawerCallbacks {
   onOpenNote: (path: string, line?: number) => void;
   onNavigateWikilink: (target: string, heading: string, resolvedPath: string) => void;
   onSelectTag: (tag: string) => void;
+  onOpenGraph?: () => void;
   onClose: () => void;
 }
 
@@ -54,6 +55,9 @@ export class InfoDrawer {
     const backlinks = note.backlinks ?? [];
     const links = note.links ?? [];
     const tags = note.tags ?? [];
+
+    // 0. Local Graph (compact radial SVG of 1-hop neighbors)
+    this.bodyEl.appendChild(this.renderLocalGraphSection(note));
 
     // 1. Frontmatter Properties
     const propsSection = this.makeSection("Properties", frontmatterEntries.length);
@@ -178,6 +182,147 @@ export class InfoDrawer {
       outgoingSection.body.appendChild(list);
     }
     this.bodyEl.appendChild(outgoingSection.el);
+  }
+
+  private renderLocalGraphSection(note: NoteResponse): HTMLElement {
+    const neighborMap = new Map<
+      string,
+      { path: string; name: string; isOutgoing: boolean; isBacklink: boolean }
+    >();
+    for (const l of note.links ?? []) {
+      if (
+        !l.resolvedPath ||
+        l.resolvedPath === note.path ||
+        !l.resolvedPath.toLowerCase().endsWith(".md")
+      ) {
+        continue;
+      }
+      const existing = neighborMap.get(l.resolvedPath);
+      if (existing) {
+        existing.isOutgoing = true;
+      } else {
+        const base = l.resolvedPath.split("/").pop()?.replace(/\.md$/i, "") || l.resolvedPath;
+        neighborMap.set(l.resolvedPath, {
+          path: l.resolvedPath,
+          name: base,
+          isOutgoing: true,
+          isBacklink: false,
+        });
+      }
+    }
+    for (const bl of note.backlinks ?? []) {
+      if (!bl.path || bl.path === note.path) continue;
+      const existing = neighborMap.get(bl.path);
+      if (existing) {
+        existing.isBacklink = true;
+      } else {
+        neighborMap.set(bl.path, {
+          path: bl.path,
+          name: bl.name.replace(/\.md$/i, ""),
+          isOutgoing: false,
+          isBacklink: true,
+        });
+      }
+    }
+
+    const neighbors = Array.from(neighborMap.values()).slice(0, 14);
+    const section = this.makeSection("Local Graph", neighbors.length);
+
+    if (this.cb.onOpenGraph) {
+      const head = section.el.querySelector(".info-section-head");
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "local-graph-open-btn";
+      openBtn.textContent = "Global ↗";
+      openBtn.title = "Open full vault graph view";
+      openBtn.addEventListener("click", () => this.cb.onOpenGraph?.());
+      head?.appendChild(openBtn);
+    }
+
+    if (neighbors.length === 0) {
+      section.body.innerHTML = '<div class="info-empty">No connected notes yet</div>';
+      return section.el;
+    }
+
+    const card = document.createElement("div");
+    card.className = "local-graph-card";
+
+    const ns = "http://www.w3.org/2000/svg";
+    const svgEl = document.createElementNS(ns, "svg");
+    svgEl.setAttribute("class", "local-graph-svg");
+    svgEl.setAttribute("viewBox", "0 0 240 160");
+
+    const cx = 120;
+    const cy = 80;
+    const rx = 82;
+    const ry = 54;
+
+    const coords = neighbors.map((_, i) => {
+      const angle = (i / neighbors.length) * Math.PI * 2 - Math.PI / 2;
+      return {
+        x: cx + Math.cos(angle) * rx,
+        y: cy + Math.sin(angle) * ry,
+      };
+    });
+
+    // Edges first
+    neighbors.forEach((nb, i) => {
+      const line = document.createElementNS(ns, "line");
+      line.setAttribute("x1", String(cx));
+      line.setAttribute("y1", String(cy));
+      line.setAttribute("x2", coords[i].x.toFixed(1));
+      line.setAttribute("y2", coords[i].y.toFixed(1));
+      line.setAttribute(
+        "class",
+        `local-graph-edge${nb.isBacklink && !nb.isOutgoing ? " is-backlink" : ""}`,
+      );
+      svgEl.appendChild(line);
+    });
+
+    // Neighbor nodes
+    neighbors.forEach((nb, i) => {
+      const g = document.createElementNS(ns, "g");
+      g.setAttribute("class", "local-graph-node");
+      g.addEventListener("click", () => this.cb.onOpenNote(nb.path));
+
+      const title = document.createElementNS(ns, "title");
+      title.textContent = nb.path;
+      g.appendChild(title);
+
+      const circle = document.createElementNS(ns, "circle");
+      circle.setAttribute("cx", coords[i].x.toFixed(1));
+      circle.setAttribute("cy", coords[i].y.toFixed(1));
+      circle.setAttribute("r", "5");
+
+      const text = document.createElementNS(ns, "text");
+      text.setAttribute("x", coords[i].x.toFixed(1));
+      text.setAttribute("y", (coords[i].y + (coords[i].y < cy ? -9 : 14)).toFixed(1));
+      text.setAttribute("text-anchor", "middle");
+      text.textContent = nb.name.length > 14 ? `${nb.name.slice(0, 13)}…` : nb.name;
+
+      g.append(circle, text);
+      svgEl.appendChild(g);
+    });
+
+    // Center active note node
+    const centerG = document.createElementNS(ns, "g");
+    centerG.setAttribute("class", "local-graph-node is-center");
+    const centerCircle = document.createElementNS(ns, "circle");
+    centerCircle.setAttribute("cx", String(cx));
+    centerCircle.setAttribute("cy", String(cy));
+    centerCircle.setAttribute("r", "7");
+    const centerLabel = document.createElementNS(ns, "text");
+    centerLabel.setAttribute("x", String(cx));
+    centerLabel.setAttribute("y", String(cy + 18));
+    centerLabel.setAttribute("text-anchor", "middle");
+    const baseName = note.name.replace(/\.md$/i, "");
+    centerLabel.textContent = baseName.length > 18 ? `${baseName.slice(0, 17)}…` : baseName;
+    centerG.append(centerCircle, centerLabel);
+    svgEl.appendChild(centerG);
+
+    card.appendChild(svgEl);
+    section.body.appendChild(card);
+    return section.el;
   }
 
   private makeSection(title: string, count: number): { el: HTMLElement; body: HTMLElement } {
