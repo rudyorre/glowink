@@ -4,9 +4,10 @@
   --font-mono: "Source Code Pro", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas,
     monospace;
 
-  --accent: #de38ff;
-  --accent-soft: rgba(222, 56, 255, 0.14);
-  --accent-ring: rgba(222, 56, 255, 0.35);
+  --accent: #0d8a80;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(13, 138, 128, 0.12);
+  --accent-ring: rgba(13, 138, 128, 0.32);
 
   --bg-canvas: #ffffff;
   --bg-sidebar: #f7f7f9;
@@ -24,12 +25,12 @@
   --text-muted: #6b7280;
   --text-faint: #9ca3af;
 
-  --code-text: #b4235a;
-  --syn-keyword: #8b2fc9;
+  --code-text: #0e7490;
+  --syn-keyword: #0f766e;
   --syn-string: #1a7f37;
   --syn-number: #0550ae;
   --syn-var: #953800;
-  --syn-fn: #6639ba;
+  --syn-fn: #0369a1;
 
   --mark-bg: rgba(255, 224, 102, 0.55);
   --danger: #dc2626;
@@ -47,6 +48,11 @@
 }
 
 :root[data-theme="dark"] {
+  --accent: #2dd4bf;
+  --accent-fg: #071a1f;
+  --accent-soft: rgba(45, 212, 191, 0.16);
+  --accent-ring: rgba(45, 212, 191, 0.36);
+
   --bg-canvas: #141519;
   --bg-sidebar: #1b1d23;
   --bg-elevated: #22252d;
@@ -63,12 +69,12 @@
   --text-muted: #848b9c;
   --text-faint: #5c6375;
 
-  --code-text: #f472b6;
-  --syn-keyword: #d896ff;
+  --code-text: #56ebd2;
+  --syn-keyword: #4ee3cf;
   --syn-string: #7ee787;
   --syn-number: #79c0ff;
   --syn-var: #ffa657;
-  --syn-fn: #d2a8ff;
+  --syn-fn: #7dd3fc;
 
   --mark-bg: rgba(234, 179, 8, 0.28);
   --danger: #f87171;
@@ -149,7 +155,7 @@ button {
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -1171,7 +1177,7 @@ button {
   top: 1px;
   width: 4px;
   height: 8px;
-  border: solid #ffffff;
+  border: solid var(--accent-fg);
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
 }
@@ -2016,7 +2022,7 @@ details.callout > summary.callout-title {
 
 .toggle-switch:checked::after {
   transform: translateX(16px);
-  background: #ffffff;
+  background: var(--accent-fg);
 }
 
 .toggle-switch:focus-visible {

@@ -206,4 +206,11 @@ describe("Modal focus restoration", () => {
     await vi.waitFor(() => expect(document.querySelector(".settings-modal")).toBeNull());
     expect(cmContent.contains(document.activeElement)).toBe(false);
   });
+
+  it("uses glowink CSS accent instead of overriding --accent from Obsidian appearance.json", async () => {
+    const mounted = await mountTestApp();
+    app = mounted.app;
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(document.documentElement.style.getPropertyValue("--accent")).toBe("");
+  });
 });

@@ -56,7 +56,7 @@ const DEFAULT_CONFIG: VaultConfig = {
   vimMode: true,
   showLineNumber: true,
   alwaysUpdateLinks: true,
-  accentColor: "#de38ff",
+  accentColor: "#0d8a80",
   theme: "light",
   gitEnabled: false,
 };
@@ -70,31 +70,6 @@ function isMobileDevice(): boolean {
     isMobileViewport() ||
     (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches)
   );
-}
-
-function safeCssColor(color: string | undefined): string {
-  if (!color) return "#de38ff";
-  const trimmed = color.trim();
-  if (/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) return trimmed;
-  if (/^(?:rgb|hsl)a?\([0-9.,%\s]+\)$/.test(trimmed)) return trimmed;
-  return "#de38ff";
-}
-
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace("#", "");
-  if (clean.length === 3) {
-    const r = parseInt(clean[0] + clean[0], 16);
-    const g = parseInt(clean[1] + clean[1], 16);
-    const b = parseInt(clean[2] + clean[2], 16);
-    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-  }
-  if (clean.length === 6) {
-    const r = parseInt(clean.slice(0, 2), 16);
-    const g = parseInt(clean.slice(2, 4), 16);
-    const b = parseInt(clean.slice(4, 6), 16);
-    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-  }
-  return `rgba(222, 56, 255, ${alpha})`;
 }
 
 function isExcalidrawNote(note: NoteResponse): boolean {
@@ -223,9 +198,9 @@ export class VaultApp {
     // Apply saved theme immediately so login screen respects user preference
     const storedTheme = window.localStorage.getItem(STORAGE_THEME);
     if (storedTheme === "dark" || storedTheme === "light") {
-      this.applyTheme(storedTheme, DEFAULT_CONFIG.accentColor);
+      this.applyTheme(storedTheme);
     } else {
-      this.applyTheme("light", DEFAULT_CONFIG.accentColor);
+      this.applyTheme("light");
     }
 
     try {
@@ -316,7 +291,7 @@ export class VaultApp {
         : this.config.theme === "dark"
           ? "dark"
           : "light";
-    this.applyTheme(this.theme, this.config.accentColor);
+    this.applyTheme(this.theme);
 
     const storedVim = window.localStorage.getItem(STORAGE_VIM);
     this.vimMode = resolveInitialVimMode(this.config.vimMode, storedVim, isMobileDevice());
@@ -666,14 +641,9 @@ export class VaultApp {
     this.syncViewModeClasses();
   }
 
-  private applyTheme(theme: "light" | "dark", accentColor: string): void {
+  private applyTheme(theme: "light" | "dark"): void {
     this.theme = theme;
-    const safeAccent = safeCssColor(accentColor);
-    const rootEl = document.documentElement;
-    rootEl.dataset.theme = theme;
-    rootEl.style.setProperty("--accent", safeAccent);
-    rootEl.style.setProperty("--accent-soft", hexToRgba(safeAccent, theme === "dark" ? 0.22 : 0.14));
-    rootEl.style.setProperty("--accent-ring", hexToRgba(safeAccent, 0.35));
+    document.documentElement.dataset.theme = theme;
   }
 
   private syncToolbarControls(): void {
@@ -1744,7 +1714,7 @@ export class VaultApp {
 
   private toggleTheme(): void {
     const next = this.theme === "dark" ? "light" : "dark";
-    this.applyTheme(next, this.config.accentColor);
+    this.applyTheme(next);
     try {
       window.localStorage.setItem(STORAGE_THEME, next);
     } catch {
