@@ -169,7 +169,9 @@ export function renderAuthView(root: HTMLElement, opts: AuthViewOptions): void {
   if (!methods.google && !methods.pin && !methods.cloudflare) {
     const empty = document.createElement("div");
     empty.className = "auth-error";
-    empty.textContent = "Authentication is required, but no sign-in method is configured on the server.";
+    empty.textContent = methods.token
+      ? "This vault is configured for Bearer API token access only. Configure Google, PIN, or Cloudflare Access for browser sign-in."
+      : "Authentication is required, but no sign-in method is configured on the server.";
     actions.appendChild(empty);
   }
 

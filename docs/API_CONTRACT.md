@@ -6,6 +6,7 @@ All vault paths are relative POSIX paths without a leading slash (e.g. `README.m
 
 Mutating endpoints (`PUT`, `POST`, `DELETE`) verify `Origin` / `Sec-Fetch-Site` when cookie-authenticated (CSRF protection).
 All endpoints under `/api/*` EXCEPT `/api/health` and `/api/auth/*` require authentication whenever auth is enabled.
+Callers may also authenticate with a scoped Bearer API token via `Authorization: Bearer <token>` (configured via `--tokens-file` / `GLOWINK_TOKENS_FILE`, generated with `glowink create-token`).
 
 ---
 
@@ -23,10 +24,20 @@ Returns active session and enabled auth methods.
   "authenticated": true,
   "authRequired": true,
   "user": { "email": "rudyorre@gmail.com", "method": "google" },
-  "methods": { "google": true, "cloudflare": false, "pin": true }
+  "methods": { "google": true, "cloudflare": false, "pin": true, "token": false }
 }
 ```
-(`user` is `null` when unauthenticated; `method` is `"google" | "cloudflare" | "pin" | "none"`.)
+(`user` is `null` when unauthenticated; `method` is `"google" | "cloudflare" | "pin" | "token" | "none"`. For Bearer API tokens, `user` includes `name` and `scope: { access, allow?, deny?, respectFrontmatter }`.)
+
+### Scoped Bearer API Tokens (`Authorization: Bearer <token>`)
+Tokens are stored as `sha256$<hex>` hashes in a JSON file outside the vault (`{"tokens": [...]}` or `[...]`) and loaded with `--tokens-file` / `GLOWINK_TOKENS_FILE`:
+- `access`: `"read"` (default; rejects `PUT`/`POST`/`DELETE` with `403` `insufficient_scope`) or `"read-write"`.
+- `allow` / `deny`: POSIX path globs supporting `*`, `?`, and `**` (`deny` takes precedence over `allow`; empty `allow` permits all non-denied paths).
+- `respectFrontmatter`: defaults to `true`, excluding notes whose YAML frontmatter sets `private: true` or `agent: false`.
+- `expiresAt`: optional RFC3339 expiration timestamp.
+- Scope enforcement applies uniformly across `/api/tree`, `/api/files`, `/api/search`, `/api/tags`, `/api/graph`, `/api/resolve`, `/api/note` (filtering `backlinks` and outgoing `links[].resolvedPath`), `/api/asset`, `/api/config`, and mutating note/folder/daily-note endpoints.
+- Denied paths return `403` (`code: "forbidden"`); reading or deleting a frontmatter-opted-out note returns `404` (`code: "not_found"`) so opted-out notes cannot be enumerated.
+- Bearer API tokens cannot mutate vault settings (`PUT /api/fonts`, `PUT /api/hotkeys`, `PUT /api/daily-note/config`) or run git operations (`POST /api/git/pull`, `POST /api/git/sync`; restricted tokens also receive `403` on `GET /api/git/status`).
 
 ### `GET /api/auth/google/login`
 Redirects (`302`) to Google OIDC authorization URL using PKCE + state cookie. Optional `?next=/...` (relative path only).

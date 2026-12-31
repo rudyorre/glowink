@@ -1,6 +1,15 @@
+export interface AuthTokenScope {
+  access: "read" | "read-write";
+  allow?: string[];
+  deny?: string[];
+  respectFrontmatter: boolean;
+}
+
 export interface AuthUser {
   email: string;
-  method: "google" | "cloudflare" | "pin" | "none";
+  name?: string;
+  method: "google" | "cloudflare" | "pin" | "token" | "none";
+  scope?: AuthTokenScope;
 }
 
 export interface AuthStatus {
@@ -11,6 +20,7 @@ export interface AuthStatus {
     google: boolean;
     cloudflare: boolean;
     pin: boolean;
+    token?: boolean;
   };
 }
 

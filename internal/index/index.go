@@ -108,6 +108,39 @@ type NoteMeta struct {
 	Tags         []string
 }
 
+// Filter restricts index queries to a subset of the vault (e.g. for scoped API tokens).
+// A nil Filter means full unrestricted vault access.
+type Filter struct {
+	AllowPath func(relPath string) bool
+	AllowNote func(relPath string, frontmatter map[string]any) bool
+}
+
+func (f *Filter) allowsPath(rel string) bool {
+	if f == nil || f.AllowPath == nil {
+		return true
+	}
+	return f.AllowPath(rel)
+}
+
+func (f *Filter) allowsNote(rel string, fm map[string]any) bool {
+	if f == nil {
+		return true
+	}
+	if f.AllowNote != nil {
+		return f.AllowNote(rel, fm)
+	}
+	return f.allowsPath(rel)
+}
+
+func firstFilter(filters []*Filter) *Filter {
+	for _, f := range filters {
+		if f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
 type fileMeta struct {
 	Path  string
 	Size  int64
@@ -508,14 +541,69 @@ func (idx *Index) recomputeDerivedLocked() {
 	idx.tagNames = tagNames
 }
 
+func (idx *Index) visibleFilesLocked(f *Filter) []string {
+	if f == nil {
+		return idx.allFiles
+	}
+	out := make([]string, 0, len(idx.allFiles))
+	for p, n := range idx.notes {
+		if f.allowsNote(p, n.Parsed.Frontmatter) {
+			out = append(out, p)
+		}
+	}
+	for p := range idx.assets {
+		if f.allowsPath(p) {
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (idx *Index) filterBacklinksLocked(rel string, f *Filter) []Backlink {
+	raw := idx.backlinks[rel]
+	if f == nil {
+		return cloneSlice(raw)
+	}
+	out := make([]Backlink, 0, len(raw))
+	for _, bl := range raw {
+		src, ok := idx.notes[bl.Path]
+		if !ok || !f.allowsNote(src.Path, src.Parsed.Frontmatter) {
+			continue
+		}
+		out = append(out, bl)
+	}
+	return out
+}
+
 // NoteMeta returns parsed metadata, resolved links, and backlinks for a note.
 // When diskContent is provided and differs from the indexed copy (e.g. a recent external edit),
 // it parses diskContent directly so headings, frontmatter, links, and tags match the returned body.
 func (idx *Index) NoteMeta(rel string, diskContent ...string) NoteMeta {
+	return idx.NoteMetaFiltered(rel, nil, diskContent...)
+}
+
+// NoteMetaFiltered returns NoteMeta with outgoing link resolution and backlinks restricted by filter.
+func (idx *Index) NoteMetaFiltered(rel string, filter *Filter, diskContent ...string) NoteMeta {
 	idx.RefreshIfStale()
 
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
+
+	visibleFiles := idx.visibleFilesLocked(filter)
+	resolveLinks := func(srcLinks []Link) []Link {
+		links := make([]Link, len(srcLinks))
+		for i, l := range srcLinks {
+			l.ResolvedPath = ""
+			if l.Target == "" {
+				l.ResolvedPath = rel
+			} else if cands := vault.ResolveLinkTarget(l.Target, rel, visibleFiles); len(cands) > 0 {
+				l.ResolvedPath = cands[0]
+			}
+			links[i] = l
+		}
+		return links
+	}
 
 	n, ok := idx.notes[rel]
 	hasDisk := len(diskContent) > 0
@@ -525,46 +613,42 @@ func (idx *Index) NoteMeta(rel string, diskContent ...string) NoteMeta {
 			body = diskContent[0]
 		}
 		parsed := ParseMarkdown(rel, body)
-		links := make([]Link, len(parsed.Links))
-		for i, l := range parsed.Links {
-			if l.Target == "" {
-				l.ResolvedPath = rel
-			} else if cands := vault.ResolveLinkTarget(l.Target, rel, idx.allFiles); len(cands) > 0 {
-				l.ResolvedPath = cands[0]
-			}
-			links[i] = l
-		}
 		return NoteMeta{
 			IsExcalidraw: parsed.IsExcalidraw,
 			Frontmatter:  cloneMap(parsed.Frontmatter),
 			Headings:     nonNilSlice(parsed.Headings),
-			Links:        nonNilSlice(links),
-			Backlinks:    nonNilSlice(idx.backlinks[rel]),
+			Links:        nonNilSlice(resolveLinks(parsed.Links)),
+			Backlinks:    nonNilSlice(idx.filterBacklinksLocked(rel, filter)),
 			Tags:         nonNilSlice(parsed.Tags),
 		}
 	}
 
+	links := cloneSlice(n.Links)
+	if filter != nil {
+		links = resolveLinks(n.Parsed.Links)
+	}
 	return NoteMeta{
 		IsExcalidraw: n.Parsed.IsExcalidraw,
 		Frontmatter:  cloneMap(n.Parsed.Frontmatter),
 		Headings:     cloneSlice(n.Parsed.Headings),
-		Links:        cloneSlice(n.Links),
-		Backlinks:    cloneSlice(idx.backlinks[rel]),
+		Links:        links,
+		Backlinks:    nonNilSlice(idx.filterBacklinksLocked(rel, filter)),
 		Tags:         cloneSlice(n.Parsed.Tags),
 	}
 }
 
 // Tree builds the sorted directory tree of vault notes and viewable assets.
-func (idx *Index) Tree() TreeResponse {
+func (idx *Index) Tree(filters ...*Filter) TreeResponse {
+	f := firstFilter(filters)
 	idx.RefreshIfStale()
 
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 
 	type dirBuilder struct {
-		node     TreeNode
-		subDirs  map[string]*dirBuilder
-		files    []TreeNode
+		node    TreeNode
+		subDirs map[string]*dirBuilder
+		files   []TreeNode
 	}
 
 	root := &dirBuilder{subDirs: make(map[string]*dirBuilder)}
@@ -594,9 +678,16 @@ func (idx *Index) Tree() TreeResponse {
 	}
 
 	for d := range idx.dirs {
-		ensureDir(d)
+		if f == nil || f.allowsPath(d) {
+			ensureDir(d)
+		}
 	}
+	noteCount := 0
 	for _, n := range idx.notes {
+		if !f.allowsNote(n.Path, n.Parsed.Frontmatter) {
+			continue
+		}
+		noteCount++
 		parent := ensureDir(path.Dir(n.Path))
 		parent.files = append(parent.files, TreeNode{
 			Name:  n.Name,
@@ -608,6 +699,9 @@ func (idx *Index) Tree() TreeResponse {
 		})
 	}
 	for _, a := range idx.assets {
+		if !f.allowsPath(a.Path) {
+			continue
+		}
 		parent := ensureDir(path.Dir(a.Path))
 		name := path.Base(a.Path)
 		parent.files = append(parent.files, TreeNode{
@@ -653,13 +747,14 @@ func (idx *Index) Tree() TreeResponse {
 
 	return TreeResponse{
 		Root:      finalize(root),
-		NoteCount: len(idx.notes),
+		NoteCount: noteCount,
 		IndexedAt: idx.indexedAt.Format(time.RFC3339),
 	}
 }
 
 // Files returns notes ranked for Quick Switcher and [[wikilink]] autocomplete.
-func (idx *Index) Files(query string) []FileEntry {
+func (idx *Index) Files(query string, filters ...*Filter) []FileEntry {
+	f := firstFilter(filters)
 	idx.RefreshIfStale()
 
 	idx.mu.RLock()
@@ -675,6 +770,9 @@ func (idx *Index) Files(query string) []FileEntry {
 
 	list := make([]scored, 0, len(idx.notes))
 	for _, n := range idx.notes {
+		if !f.allowsNote(n.Path, n.Parsed.Frontmatter) {
+			continue
+		}
 		score := 0
 		if q != "" {
 			score = scoreFileMatch(q, n)
@@ -791,7 +889,8 @@ func fuzzySubsequenceScore(q, target string) int {
 }
 
 // Search performs case-insensitive multi-word AND full-text + filename + tag search.
-func (idx *Index) Search(query, tag string, limit int) SearchResponse {
+func (idx *Index) Search(query, tag string, limit int, filters ...*Filter) SearchResponse {
+	f := firstFilter(filters)
 	idx.RefreshIfStale()
 
 	if limit <= 0 {
@@ -814,6 +913,9 @@ func (idx *Index) Search(query, tag string, limit int) SearchResponse {
 
 	results := make([]SearchResult, 0)
 	for _, n := range idx.notes {
+		if !f.allowsNote(n.Path, n.Parsed.Frontmatter) {
+			continue
+		}
 		if tagFilter != "" && !noteMatchesTag(n, tagFilter) {
 			continue
 		}
@@ -1002,16 +1104,42 @@ func makeMatchSnippet(line string, bytePos, byteLen int) (string, int, int) {
 }
 
 // Tags returns all tags sorted by descending count, then ascending name.
-func (idx *Index) Tags() []TagCount {
+func (idx *Index) Tags(filters ...*Filter) []TagCount {
+	f := firstFilter(filters)
 	idx.RefreshIfStale()
 
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 
-	out := make([]TagCount, 0, len(idx.tags))
-	for lt, count := range idx.tags {
+	counts := idx.tags
+	names := idx.tagNames
+	if f != nil {
+		counts = make(map[string]int)
+		names = make(map[string]string)
+		notePaths := make([]string, 0, len(idx.notes))
+		for p := range idx.notes {
+			notePaths = append(notePaths, p)
+		}
+		sort.Strings(notePaths)
+		for _, p := range notePaths {
+			n := idx.notes[p]
+			if !f.allowsNote(n.Path, n.Parsed.Frontmatter) {
+				continue
+			}
+			for _, t := range n.Parsed.Tags {
+				lt := strings.ToLower(t)
+				counts[lt]++
+				if _, ok := names[lt]; !ok {
+					names[lt] = t
+				}
+			}
+		}
+	}
+
+	out := make([]TagCount, 0, len(counts))
+	for lt, count := range counts {
 		out = append(out, TagCount{
-			Tag:   idx.tagNames[lt],
+			Tag:   names[lt],
 			Count: count,
 		})
 	}
@@ -1025,17 +1153,28 @@ func (idx *Index) Tags() []TagCount {
 }
 
 // Graph returns the note link graph (nodes + deduplicated resolved note-to-note edges).
-func (idx *Index) Graph() GraphResponse {
+func (idx *Index) Graph(filters ...*Filter) GraphResponse {
+	f := firstFilter(filters)
 	idx.RefreshIfStale()
 
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 
 	notePaths := make([]string, 0, len(idx.notes))
-	for p := range idx.notes {
+	visibleNotes := make(map[string]*indexedNote, len(idx.notes))
+	for p, n := range idx.notes {
+		if !f.allowsNote(p, n.Parsed.Frontmatter) {
+			continue
+		}
 		notePaths = append(notePaths, p)
+		visibleNotes[p] = n
 	}
 	sort.Strings(notePaths)
+
+	var visibleFiles []string
+	if f != nil {
+		visibleFiles = idx.visibleFilesLocked(f)
+	}
 
 	degree := make(map[string]int, len(notePaths))
 	type edgeKey struct{ src, dst string }
@@ -1043,14 +1182,26 @@ func (idx *Index) Graph() GraphResponse {
 	edges := make([]GraphEdge, 0)
 
 	for _, p := range notePaths {
-		n := idx.notes[p]
-		for _, l := range n.Links {
+		n := visibleNotes[p]
+		links := n.Links
+		if f != nil {
+			links = n.Parsed.Links
+		}
+		for _, l := range links {
 			target := l.ResolvedPath
+			if f != nil {
+				target = ""
+				if l.Target != "" {
+					if cands := vault.ResolveLinkTarget(l.Target, p, visibleFiles); len(cands) > 0 {
+						target = cands[0]
+					}
+				}
+			}
 			if target == "" || target == p {
 				continue
 			}
-			if _, ok := idx.notes[target]; !ok {
-				continue // skip asset embeds; graph shows note-to-note connections
+			if _, ok := visibleNotes[target]; !ok {
+				continue // skip asset embeds and excluded notes; graph shows visible note-to-note connections
 			}
 			ek := edgeKey{src: p, dst: target}
 			if _, dup := seenEdges[ek]; dup {
@@ -1072,7 +1223,7 @@ func (idx *Index) Graph() GraphResponse {
 
 	nodes := make([]GraphNode, 0, len(notePaths))
 	for _, p := range notePaths {
-		n := idx.notes[p]
+		n := visibleNotes[p]
 		folder := path.Dir(p)
 		if folder == "." {
 			folder = ""
@@ -1094,13 +1245,17 @@ func (idx *Index) Graph() GraphResponse {
 }
 
 // Resolve resolves an Obsidian wikilink/embed target using indexed vault files.
-func (idx *Index) Resolve(target, fromPath string) ResolveResponse {
+func (idx *Index) Resolve(target, fromPath string, filters ...*Filter) ResolveResponse {
+	f := firstFilter(filters)
 	idx.RefreshIfStale()
 
 	idx.mu.RLock()
-	allFiles := idx.allFiles
+	allFiles := idx.visibleFilesLocked(f)
 	idx.mu.RUnlock()
 
+	if f != nil && fromPath != "" && !f.allowsPath(fromPath) {
+		fromPath = ""
+	}
 	cands := vault.ResolveLinkTarget(target, fromPath, allFiles)
 	if len(cands) == 0 {
 		return ResolveResponse{Found: false, Path: "", Candidates: []string{}}

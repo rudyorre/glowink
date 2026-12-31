@@ -57,4 +57,19 @@ describe("Auth login UI", () => {
     expect(button.disabled).toBe(false);
     expect(errorEl.textContent).toBe("");
   });
+
+  it("shows a token-only message when only Bearer API token auth is configured", () => {
+    const root = document.createElement("div");
+    renderAuthView(root, {
+      status: {
+        authenticated: false,
+        authRequired: true,
+        user: null,
+        methods: { google: false, pin: false, cloudflare: false, token: true },
+      },
+      onAuthenticated: () => {},
+    });
+
+    expect(root.querySelector(".auth-error")?.textContent).toContain("Bearer API token");
+  });
 });

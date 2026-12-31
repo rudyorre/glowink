@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -116,8 +118,53 @@ func (s *Server) SetVersion(v string) {
 	}
 }
 
+func scopeFilter(scope *auth.TokenScope) *index.Filter {
+	if scope == nil || !scope.IsRestricted() {
+		return nil
+	}
+	return &index.Filter{
+		AllowPath: scope.AllowPath,
+		AllowNote: scope.AllowNote,
+	}
+}
+
+func (s *Server) existingNoteOptedOut(clean string, scope *auth.TokenScope) bool {
+	if scope == nil || !scope.RespectFrontmatter || !vault.IsMarkdownPath(clean) {
+		return false
+	}
+	note, err := s.vault.ReadNote(clean)
+	if err != nil {
+		return false
+	}
+	parsed := index.ParseMarkdown(note.Path, note.Content)
+	return !scope.AllowFrontmatter(parsed.Frontmatter)
+}
+
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	cfg := s.vault.ReadConfig()
+	gitEnabled := s.git != nil && s.git.Enabled()
+	if scope := auth.ScopeFromContext(r.Context()); scope != nil && scope.IsRestricted() {
+		gitEnabled = false
+		filteredDaily := make([]vault.DailyNoteConfig, 0, len(cfg.DailyNotes))
+		for _, dn := range cfg.DailyNotes {
+			dailyDir := strings.Trim(path.Join(dn.Vault, dn.Folder), "/")
+			if dailyDir == "." {
+				dailyDir = ""
+			}
+			if scope.MayContainAllowed(dailyDir) {
+				filteredDaily = append(filteredDaily, dn)
+			}
+		}
+		cfg.DailyNotes = filteredDaily
+
+		filteredFonts := make([]vault.FontConfig, 0, len(cfg.Fonts))
+		for _, f := range cfg.Fonts {
+			if scope.MayContainAllowed(f.Vault) {
+				filteredFonts = append(filteredFonts, f)
+			}
+		}
+		cfg.Fonts = filteredFonts
+	}
 	writeJSON(w, http.StatusOK, struct {
 		vault.Config
 		GitEnabled bool   `json:"gitEnabled"`
@@ -125,13 +172,17 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		RepoURL    string `json:"repoUrl"`
 	}{
 		Config:     cfg,
-		GitEnabled: s.git != nil && s.git.Enabled(),
+		GitEnabled: gitEnabled,
 		Version:    s.version,
 		RepoURL:    defaultRepoURL,
 	})
 }
 
 func (s *Server) handlePutFonts(w http.ResponseWriter, r *http.Request) {
+	if auth.ScopeFromContext(r.Context()) != nil {
+		writeError(w, http.StatusForbidden, "api tokens cannot modify vault settings", "forbidden")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var req vault.FontConfig
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -150,6 +201,10 @@ func (s *Server) handlePutFonts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePutHotkeys(w http.ResponseWriter, r *http.Request) {
+	if auth.ScopeFromContext(r.Context()) != nil {
+		writeError(w, http.StatusForbidden, "api tokens cannot modify vault settings", "forbidden")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var req struct {
 		Hotkeys vault.HotkeysMap `json:"hotkeys"`
@@ -173,22 +228,42 @@ func (s *Server) handlePutHotkeys(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTree(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.index.Tree())
+	scope := auth.ScopeFromContext(r.Context())
+	writeJSON(w, http.StatusOK, s.index.Tree(scopeFilter(scope)))
 }
 
 func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.index.Graph())
+	scope := auth.ScopeFromContext(r.Context())
+	writeJSON(w, http.StatusOK, s.index.Graph(scopeFilter(scope)))
 }
 
 func (s *Server) handleGetNote(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
+	scope := auth.ScopeFromContext(r.Context())
+	if scope != nil {
+		clean, err := vault.ValidateNotePath(rel)
+		if err != nil {
+			writeVaultError(w, err)
+			return
+		}
+		if !scope.AllowPath(clean) {
+			writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+			return
+		}
+	}
+
 	note, err := s.vault.ReadNote(rel)
 	if err != nil {
 		writeVaultError(w, err)
 		return
 	}
 
-	meta := s.index.NoteMeta(note.Path, note.Content)
+	meta := s.index.NoteMetaFiltered(note.Path, scopeFilter(scope), note.Content)
+	if scope != nil && !scope.AllowFrontmatter(meta.Frontmatter) {
+		// Return 404 rather than 403 so frontmatter opt-out notes cannot be enumerated.
+		writeError(w, http.StatusNotFound, "not found", "not_found")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"path":         note.Path,
 		"name":         note.Name,
@@ -207,6 +282,18 @@ func (s *Server) handleGetNote(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePutNote(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
+	scope := auth.ScopeFromContext(r.Context())
+	if scope != nil {
+		clean, err := vault.ValidateNotePath(rel)
+		if err != nil {
+			writeVaultError(w, err)
+			return
+		}
+		if !scope.AllowPath(clean) || s.existingNoteOptedOut(clean, scope) {
+			writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+			return
+		}
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxNoteBodyBytes)
 
 	var req struct {
@@ -275,7 +362,67 @@ func (s *Server) handleRenameNote(w http.ResponseWriter, r *http.Request) {
 		updateLinks = *req.UpdateLinks
 	}
 
-	updatedFiles, err := s.vault.Rename(req.From, req.To, updateLinks)
+	scope := auth.ScopeFromContext(r.Context())
+	var allowRewrite func(rel string, raw []byte) bool
+	if scope != nil {
+		cleanFrom, err := vault.ValidatePath(strings.TrimSuffix(req.From, "/"))
+		if err != nil {
+			writeVaultError(w, err)
+			return
+		}
+		cleanTo, err := vault.ValidatePath(strings.TrimSuffix(req.To, "/"))
+		if err != nil {
+			writeVaultError(w, err)
+			return
+		}
+		if !scope.AllowPath(cleanFrom) || !scope.AllowPath(cleanTo) {
+			writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+			return
+		}
+		if s.existingNoteOptedOut(cleanFrom, scope) {
+			writeError(w, http.StatusNotFound, "not found", "not_found")
+			return
+		}
+		if s.existingNoteOptedOut(cleanTo, scope) {
+			writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+			return
+		}
+		// If moving a directory, verify every contained path and its destination are permitted.
+		var blocked bool
+		prefix := cleanFrom + "/"
+		_ = s.vault.Walk(func(rel string, d fs.DirEntry) error {
+			if blocked || !strings.HasPrefix(rel, prefix) {
+				return nil
+			}
+			dest := cleanTo + "/" + strings.TrimPrefix(rel, prefix)
+			if !scope.AllowPath(rel) || !scope.AllowPath(dest) {
+				blocked = true
+				return nil
+			}
+			if !d.IsDir() && s.existingNoteOptedOut(rel, scope) {
+				blocked = true
+			}
+			return nil
+		})
+		if blocked {
+			writeError(w, http.StatusForbidden, "directory contains paths outside token scope", "forbidden")
+			return
+		}
+		if scope.IsRestricted() {
+			allowRewrite = func(rel string, raw []byte) bool {
+				if !scope.AllowPath(rel) {
+					return false
+				}
+				if !scope.RespectFrontmatter {
+					return true
+				}
+				parsed := index.ParseMarkdown(rel, string(raw))
+				return scope.AllowFrontmatter(parsed.Frontmatter)
+			}
+		}
+	}
+
+	updatedFiles, err := s.vault.RenameFiltered(req.From, req.To, updateLinks, allowRewrite)
 	if err != nil {
 		writeVaultError(w, err)
 		return
@@ -299,6 +446,16 @@ func (s *Server) handleDeleteNote(w http.ResponseWriter, r *http.Request) {
 		writeVaultError(w, err)
 		return
 	}
+	if scope := auth.ScopeFromContext(r.Context()); scope != nil {
+		if !scope.AllowPath(clean) {
+			writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+			return
+		}
+		if s.existingNoteOptedOut(clean, scope) {
+			writeError(w, http.StatusNotFound, "not found", "not_found")
+			return
+		}
+	}
 
 	trashedTo, err := s.vault.Delete(clean)
 	if err != nil {
@@ -321,6 +478,18 @@ func (s *Server) handleCreateFolder(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid json body", "bad_request")
 		return
+	}
+
+	if scope := auth.ScopeFromContext(r.Context()); scope != nil {
+		clean, err := vault.ValidatePath(strings.TrimSuffix(req.Path, "/"))
+		if err != nil {
+			writeVaultError(w, err)
+			return
+		}
+		if !scope.AllowPath(clean) {
+			writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+			return
+		}
 	}
 
 	clean, err := s.vault.Mkdir(req.Path)
@@ -373,6 +542,34 @@ func (s *Server) handleDailyNote(w http.ResponseWriter, r *http.Request) {
 		vaultName = *req.Vault
 	}
 
+	if scope := auth.ScopeFromContext(r.Context()); scope != nil {
+		if strings.TrimSpace(req.From) != "" {
+			cleanFrom, err := vault.ValidatePath(req.From)
+			if err != nil {
+				writeVaultError(w, err)
+				return
+			}
+			if !scope.AllowPath(cleanFrom) {
+				writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+				return
+			}
+		}
+		cfg, err := s.vault.ResolveDailyNoteConfig(vaultName, req.From, explicitVault)
+		if err != nil {
+			writeVaultError(w, err)
+			return
+		}
+		targetPath, err := vault.DailyNotePath(cfg, now)
+		if err != nil {
+			writeVaultError(w, err)
+			return
+		}
+		if !scope.AllowPath(targetPath) || s.existingNoteOptedOut(targetPath, scope) {
+			writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+			return
+		}
+	}
+
 	res, err := s.vault.EnsureDailyNote(vaultName, req.From, explicitVault, now)
 	if err != nil {
 		writeVaultError(w, err)
@@ -390,6 +587,10 @@ func (s *Server) handleDailyNote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePutDailyNoteConfig(w http.ResponseWriter, r *http.Request) {
+	if auth.ScopeFromContext(r.Context()) != nil {
+		writeError(w, http.StatusForbidden, "api tokens cannot modify vault settings", "forbidden")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var req struct {
 		Vault    string `json:"vault"`
@@ -416,6 +617,17 @@ func (s *Server) handlePutDailyNoteConfig(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleGetAsset(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
+	if scope := auth.ScopeFromContext(r.Context()); scope != nil {
+		clean, err := vault.ValidatePath(rel)
+		if err != nil {
+			writeVaultError(w, err)
+			return
+		}
+		if !scope.AllowPath(clean) {
+			writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+			return
+		}
+	}
 	data, mimeType, modTime, err := s.vault.ReadAsset(rel)
 	if err != nil {
 		writeVaultError(w, err)
@@ -433,6 +645,17 @@ func (s *Server) handleGetAsset(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePostAsset(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
+	if scope := auth.ScopeFromContext(r.Context()); scope != nil {
+		clean, err := vault.ValidatePath(rel)
+		if err != nil {
+			writeVaultError(w, err)
+			return
+		}
+		if !scope.AllowPath(clean) {
+			writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+			return
+		}
+	}
 	ow := r.URL.Query().Get("overwrite")
 	overwrite := ow == "1" || strings.EqualFold(ow, "true")
 
@@ -458,8 +681,9 @@ func (s *Server) handlePostAsset(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
+	scope := auth.ScopeFromContext(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"files": s.index.Files(q),
+		"files": s.index.Files(q, scopeFilter(scope)),
 	})
 }
 
@@ -472,22 +696,29 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	writeJSON(w, http.StatusOK, s.index.Search(q, tag, limit))
+	scope := auth.ScopeFromContext(r.Context())
+	writeJSON(w, http.StatusOK, s.index.Search(q, tag, limit, scopeFilter(scope)))
 }
 
 func (s *Server) handleTags(w http.ResponseWriter, r *http.Request) {
+	scope := auth.ScopeFromContext(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"tags": s.index.Tags(),
+		"tags": s.index.Tags(scopeFilter(scope)),
 	})
 }
 
 func (s *Server) handleResolve(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.Query().Get("target")
 	from := r.URL.Query().Get("from")
-	writeJSON(w, http.StatusOK, s.index.Resolve(target, from))
+	scope := auth.ScopeFromContext(r.Context())
+	writeJSON(w, http.StatusOK, s.index.Resolve(target, from, scopeFilter(scope)))
 }
 
 func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
+	if scope := auth.ScopeFromContext(r.Context()); scope != nil && scope.IsRestricted() {
+		writeError(w, http.StatusForbidden, "scoped api tokens cannot access git status", "forbidden")
+		return
+	}
 	if s.git == nil || !s.git.Enabled() {
 		writeJSON(w, http.StatusOK, git.Status{Enabled: false, Files: []string{}})
 		return
@@ -501,6 +732,10 @@ func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
+	if auth.ScopeFromContext(r.Context()) != nil {
+		writeError(w, http.StatusForbidden, "api tokens cannot run git operations", "forbidden")
+		return
+	}
 	if s.git == nil || !s.git.Enabled() {
 		writeError(w, http.StatusBadRequest, "git is not enabled for this vault", "git_disabled")
 		return
@@ -515,6 +750,10 @@ func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGitSync(w http.ResponseWriter, r *http.Request) {
+	if auth.ScopeFromContext(r.Context()) != nil {
+		writeError(w, http.StatusForbidden, "api tokens cannot run git operations", "forbidden")
+		return
+	}
 	if s.git == nil || !s.git.Enabled() {
 		writeError(w, http.StatusBadRequest, "git is not enabled for this vault", "git_disabled")
 		return

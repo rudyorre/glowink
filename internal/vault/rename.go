@@ -13,6 +13,12 @@ import (
 // [[wikilinks]] and ![[embeds]] across vault markdown files targeting the moved file(s)
 // are rewritten atomically while preserving headings, block refs, aliases, CRLF, and code blocks.
 func (v *Vault) Rename(from, to string, updateLinks bool) ([]string, error) {
+	return v.RenameFiltered(from, to, updateLinks, nil)
+}
+
+// RenameFiltered behaves like Rename, but when allowRewrite is non-nil only rewrites links in
+// markdown files for which allowRewrite(relPath, rawBytes) returns true.
+func (v *Vault) RenameFiltered(from, to string, updateLinks bool, allowRewrite func(rel string, raw []byte) bool) ([]string, error) {
 	cleanFrom, err := ValidatePath(strings.TrimSuffix(from, "/"))
 	if err != nil {
 		return nil, err
@@ -114,6 +120,9 @@ func (v *Vault) Rename(from, to string, updateLinks bool) ([]string, error) {
 		}
 		raw, err := v.root.ReadFile(newRel)
 		if err != nil {
+			continue
+		}
+		if allowRewrite != nil && !allowRewrite(newRel, raw) {
 			continue
 		}
 
