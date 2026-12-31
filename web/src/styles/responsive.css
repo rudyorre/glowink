@@ -148,6 +148,11 @@
     padding-left: 2px;
   }
 
+  .cm-lp-fm-row {
+    grid-template-columns: minmax(76px, 112px) minmax(0, 1fr);
+    padding: 5px 10px;
+  }
+
   .preview-pane {
     padding: 14px 14px calc(44px + env(safe-area-inset-bottom));
   }

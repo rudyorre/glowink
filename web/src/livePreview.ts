@@ -2,6 +2,7 @@ import {
   type Extension,
   type EditorState,
   RangeSetBuilder,
+  StateEffect,
   StateField,
 } from "@codemirror/state";
 import {
@@ -13,6 +14,7 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import { assetUrl } from "./api";
+import { icons } from "./icons";
 import {
   isImagePath,
   parseWikilinkInner,
@@ -46,23 +48,259 @@ function getActiveLines(state: EditorState): Set<number> {
   return active;
 }
 
-function findFrontmatterRange(
-  state: EditorState,
-): { from: number; to: number; endLine: number; count: number } | null {
-  if (state.doc.lines < 2) return null;
-  const first = state.doc.line(1);
-  if (!/^---[ \t]*$/.test(first.text)) return null;
-  let propCount = 0;
-  for (let ln = 2; ln <= state.doc.lines; ln++) {
-    const line = state.doc.line(ln);
-    if (/^---[ \t]*$/.test(line.text)) {
-      return { from: 0, to: line.to, endLine: ln, count: propCount };
-    }
-    if (/^[A-Za-z0-9_-]+\s*:/.test(line.text)) {
-      propCount++;
+export type FrontmatterValue =
+  | { kind: "empty" }
+  | { kind: "boolean"; value: boolean }
+  | { kind: "scalar"; value: string }
+  | { kind: "list"; items: string[] };
+
+export interface FrontmatterField {
+  key: string;
+  value: FrontmatterValue;
+  lineFrom: number;
+  lineTo: number;
+}
+
+export interface FrontmatterRange {
+  from: number;
+  to: number;
+  endLine: number;
+  raw: string;
+  fields: FrontmatterField[];
+}
+
+export const setFrontmatterCollapsedEffect = StateEffect.define<boolean>();
+
+function tryUnquoteYamlScalar(raw: string): { quoted: boolean; value: string } {
+  const s = raw.trim();
+  if (s.length >= 2 && s[0] === '"' && s[s.length - 1] === '"') {
+    try {
+      return { quoted: true, value: String(JSON.parse(s)) };
+    } catch {
+      return { quoted: false, value: s };
     }
   }
-  return null;
+  if (s.length >= 2 && s[0] === "'" && s[s.length - 1] === "'") {
+    const inner = s.slice(1, -1);
+    if (!inner.replace(/''/g, "").includes("'")) {
+      return { quoted: true, value: inner.replace(/''/g, "'") };
+    }
+  }
+  return { quoted: false, value: s };
+}
+
+function unquoteYamlScalar(raw: string): string {
+  return tryUnquoteYamlScalar(raw).value;
+}
+
+function parseYamlScalarValue(raw: string): FrontmatterValue {
+  const trimmed = raw.trim();
+  if (!trimmed) return { kind: "empty" };
+  const { quoted, value } = tryUnquoteYamlScalar(trimmed);
+  if (quoted) {
+    return value ? { kind: "scalar", value } : { kind: "empty" };
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower === "true") return { kind: "boolean", value: true };
+  if (lower === "false") return { kind: "boolean", value: false };
+  if (lower === "null" || lower === "~") return { kind: "empty" };
+  return { kind: "scalar", value: trimmed };
+}
+
+function parseYamlFlowList(inner: string): string[] {
+  const trimmed = inner.trim();
+  if (!trimmed) return [];
+  const items: string[] = [];
+  let cur = "";
+  let quote: '"' | "'" | "" = "";
+  let escaped = false;
+
+  const flush = () => {
+    const piece = cur.trim();
+    if (piece) {
+      const val = unquoteYamlScalar(piece);
+      if (val) items.push(val);
+    }
+    cur = "";
+  };
+
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (quote) {
+      if (ch === "\\" && quote === '"') {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = "";
+      }
+      cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === ",") {
+      flush();
+      continue;
+    }
+    cur += ch;
+  }
+  flush();
+  return items;
+}
+
+/**
+ * Returns the CodeMirror document offset of the first line after YAML frontmatter,
+ * or 0 if the document has no closed frontmatter or no body line following it.
+ */
+export function initialCursorAfterFrontmatter(content: string): number {
+  const lines = content.split(/\r\n?|\n/);
+  if (lines.length < 3 || !/^\uFEFF?---[ \t]*$/.test(lines[0])) return 0;
+  let offset = lines[0].length + 1;
+  for (let i = 1; i < lines.length; i++) {
+    offset += lines[i].length + 1;
+    if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[i])) {
+      return i + 1 < lines.length ? offset : 0;
+    }
+  }
+  return 0;
+}
+
+export function findFrontmatterRange(state: EditorState): FrontmatterRange | null {
+  if (state.doc.lines < 2) return null;
+  const first = state.doc.line(1);
+  if (!/^\uFEFF?---[ \t]*$/.test(first.text)) return null;
+
+  let endLine = -1;
+  for (let ln = 2; ln <= state.doc.lines; ln++) {
+    if (/^(?:---|\.\.\.)[ \t]*$/.test(state.doc.line(ln).text)) {
+      endLine = ln;
+      break;
+    }
+  }
+  if (endLine === -1) return null;
+
+  const fields: FrontmatterField[] = [];
+  let pending: {
+    key: string;
+    lineFrom: number;
+    lineTo: number;
+    mode: "unknown" | "list" | "block-scalar" | "nested";
+    items: string[];
+  } | null = null;
+
+  const flushPending = () => {
+    if (!pending) return;
+    let value: FrontmatterValue;
+    if (pending.mode === "list") {
+      value =
+        pending.items.length > 0
+          ? { kind: "list", items: pending.items }
+          : { kind: "empty" };
+    } else if (pending.mode === "block-scalar") {
+      const text = pending.items.join(" ").trim();
+      value = text ? { kind: "scalar", value: text } : { kind: "empty" };
+    } else if (pending.mode === "nested") {
+      const text = pending.items.join(", ").trim();
+      value = text ? { kind: "scalar", value: text } : { kind: "empty" };
+    } else {
+      value = { kind: "empty" };
+    }
+    fields.push({
+      key: pending.key,
+      value,
+      lineFrom: pending.lineFrom,
+      lineTo: pending.lineTo,
+    });
+    pending = null;
+  };
+
+  for (let ln = 2; ln < endLine; ln++) {
+    const line = state.doc.line(ln);
+    const rawLine = line.text;
+    const trimmed = rawLine.trim();
+    const isIndented = rawLine.startsWith(" ") || rawLine.startsWith("\t");
+
+    if (!trimmed || (!isIndented && trimmed.startsWith("#"))) continue;
+
+    if (pending) {
+      if (pending.mode === "block-scalar" && isIndented) {
+        pending.items.push(trimmed);
+        continue;
+      }
+      if (
+        (pending.mode === "unknown" || pending.mode === "list") &&
+        (trimmed.startsWith("- ") || trimmed === "-")
+      ) {
+        pending.mode = "list";
+        const itemRaw = trimmed.length > 2 ? trimmed.slice(2).trim() : "";
+        const item = unquoteYamlScalar(itemRaw);
+        if (item) pending.items.push(item);
+        continue;
+      }
+      if (isIndented) {
+        if (trimmed.startsWith("#")) continue;
+        if (pending.mode === "unknown" || pending.mode === "nested") {
+          pending.mode = "nested";
+          pending.items.push(trimmed);
+        }
+        continue;
+      }
+    }
+
+    if (isIndented) continue;
+    flushPending();
+
+    if (rawLine.startsWith("-")) continue;
+    const colon = rawLine.indexOf(":");
+    if (colon <= 0) continue;
+    const key = unquoteYamlScalar(rawLine.slice(0, colon));
+    if (!key) continue;
+
+    const valStr = rawLine.slice(colon + 1).trim();
+    if (!valStr) {
+      pending = { key, lineFrom: line.from, lineTo: line.to, mode: "unknown", items: [] };
+      continue;
+    }
+    if (/^[|>][+-]?\d*$/.test(valStr)) {
+      pending = { key, lineFrom: line.from, lineTo: line.to, mode: "block-scalar", items: [] };
+      continue;
+    }
+    if (valStr.startsWith("[") && valStr.endsWith("]")) {
+      const items = parseYamlFlowList(valStr.slice(1, -1));
+      fields.push({
+        key,
+        value: items.length > 0 ? { kind: "list", items } : { kind: "empty" },
+        lineFrom: line.from,
+        lineTo: line.to,
+      });
+      continue;
+    }
+
+    fields.push({
+      key,
+      value: parseYamlScalarValue(valStr),
+      lineFrom: line.from,
+      lineTo: line.to,
+    });
+  }
+
+  flushPending();
+
+  const closeLine = state.doc.line(endLine);
+  return {
+    from: 0,
+    to: closeLine.to,
+    endLine,
+    raw: state.doc.sliceString(0, closeLine.to),
+    fields,
+  };
 }
 
 function computeFenceLines(state: EditorState, upToLine: number): Set<number> {
@@ -125,33 +363,269 @@ function parseEmbedWidth(alias: string): number | null {
   return w >= 40 && w <= 1600 ? w : null;
 }
 
-class FrontmatterPillWidget extends WidgetType {
+function extractTagItems(value: FrontmatterValue): string[] {
+  const rawItems =
+    value.kind === "list"
+      ? value.items
+      : value.kind === "scalar"
+        ? [value.value]
+        : [];
+  const tags: string[] = [];
+  for (const item of rawItems) {
+    for (const piece of item.split(/[,\s]+/)) {
+      const clean = piece.trim().replace(/^#/, "");
+      if (clean) tags.push(clean);
+    }
+  }
+  return tags;
+}
+
+class FrontmatterPropertiesWidget extends WidgetType {
   constructor(
-    readonly count: number,
+    readonly fields: FrontmatterField[],
+    readonly raw: string,
     readonly editPos: number,
+    readonly collapsed: boolean,
+    readonly opts: LivePreviewOptions,
   ) {
     super();
   }
 
-  eq(other: FrontmatterPillWidget): boolean {
-    return other.count === this.count && other.editPos === this.editPos;
+  eq(other: FrontmatterPropertiesWidget): boolean {
+    return (
+      other.raw === this.raw &&
+      other.editPos === this.editPos &&
+      other.collapsed === this.collapsed
+    );
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+
+  private jumpToEdit(view: EditorView, pos: number): void {
+    const clamped = Math.min(pos, view.state.doc.length);
+    view.dispatch({ selection: { anchor: clamped } });
+    view.focus();
+  }
+
+  private createTextOrLinkNode(raw: string): Node {
+    const trimmed = raw.trim();
+    const wikiMatch = trimmed.match(/^\[\[([^\r\n\]]+?)\]\]$/);
+    if (wikiMatch) {
+      const parsed = parseWikilinkInner(wikiMatch[1], false, trimmed);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cm-lp-fm-link";
+      btn.textContent =
+        parsed.alias ||
+        (parsed.heading
+          ? parsed.target
+            ? `${parsed.target} > ${parsed.heading}`
+            : `#${parsed.heading}`
+          : parsed.target);
+      btn.title = `Open ${parsed.target || parsed.heading}`;
+      btn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.opts.onWikilinkClick(parsed);
+      });
+      return btn;
+    }
+
+    if (SAFE_URL_RE.test(trimmed) && !/\s/.test(trimmed)) {
+      const a = document.createElement("a");
+      a.className = "cm-lp-fm-link";
+      a.href = trimmed;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = trimmed;
+      a.title = trimmed;
+      a.addEventListener("mousedown", (e) => e.stopPropagation());
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.opts.onExternalUrlClick(trimmed);
+      });
+      return a;
+    }
+
+    return document.createTextNode(raw);
+  }
+
+  private renderFieldValue(container: HTMLElement, field: FrontmatterField): void {
+    const keyLower = field.key.toLowerCase();
+    if (keyLower === "tags" || keyLower === "tag") {
+      const tags = extractTagItems(field.value);
+      if (tags.length === 0) {
+        const empty = document.createElement("span");
+        empty.className = "cm-lp-fm-empty";
+        empty.textContent = "—";
+        container.appendChild(empty);
+        return;
+      }
+      const wrap = document.createElement("div");
+      wrap.className = "cm-lp-fm-chips";
+      for (const tag of tags) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "cm-lp-fm-chip is-tag";
+        chip.textContent = `#${tag}`;
+        chip.title = `Filter by #${tag}`;
+        chip.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        chip.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.opts.onTagClick?.(tag);
+        });
+        wrap.appendChild(chip);
+      }
+      container.appendChild(wrap);
+      return;
+    }
+
+    const val = field.value;
+    if (val.kind === "empty") {
+      const empty = document.createElement("span");
+      empty.className = "cm-lp-fm-empty";
+      empty.textContent = "—";
+      container.appendChild(empty);
+      return;
+    }
+
+    if (val.kind === "boolean") {
+      const badge = document.createElement("span");
+      badge.className = `cm-lp-fm-bool${val.value ? " is-true" : " is-false"}`;
+      badge.textContent = val.value ? "true" : "false";
+      container.appendChild(badge);
+      return;
+    }
+
+    if (val.kind === "list") {
+      const wrap = document.createElement("div");
+      wrap.className = "cm-lp-fm-chips";
+      for (const item of val.items) {
+        const chip = document.createElement("span");
+        chip.className = "cm-lp-fm-chip";
+        chip.appendChild(this.createTextOrLinkNode(item));
+        wrap.appendChild(chip);
+      }
+      container.appendChild(wrap);
+      return;
+    }
+
+    container.appendChild(this.createTextOrLinkNode(val.value));
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "cm-lp-frontmatter-pill";
-    btn.textContent =
-      this.count === 1 ? "Properties · 1 field" : `Properties · ${this.count} fields`;
-    btn.title = "Click to edit YAML frontmatter";
-    btn.addEventListener("mousedown", (e) => {
+    const card = document.createElement("div");
+    card.className = `cm-lp-frontmatter${this.collapsed ? " is-collapsed" : ""}`;
+
+    const header = document.createElement("div");
+    header.className = "cm-lp-fm-header";
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "cm-lp-fm-toggle";
+    toggleBtn.setAttribute("aria-expanded", String(!this.collapsed));
+    toggleBtn.title = this.collapsed ? "Expand properties" : "Collapse properties";
+
+    const chevron = document.createElement("span");
+    chevron.className = "cm-lp-fm-chevron";
+    chevron.innerHTML = this.collapsed ? icons.chevronRight : icons.chevronDown;
+
+    const title = document.createElement("span");
+    title.className = "cm-lp-fm-title";
+    title.textContent = "Properties";
+
+    const count = document.createElement("span");
+    count.className = "cm-lp-fm-count";
+    const n = this.fields.length;
+    count.textContent = n === 1 ? "1 field" : `${n} fields`;
+
+    toggleBtn.append(chevron, title, count);
+    toggleBtn.addEventListener("mousedown", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const pos = Math.min(this.editPos, view.state.doc.length);
-      view.dispatch({ selection: { anchor: pos } });
-      view.focus();
     });
-    return btn;
+    toggleBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      view.dispatch({ effects: setFrontmatterCollapsedEffect.of(!this.collapsed) });
+    });
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "cm-lp-fm-edit-btn";
+    editBtn.textContent = "</>";
+    editBtn.title = "Edit raw YAML frontmatter";
+    editBtn.setAttribute("aria-label", "Edit raw YAML frontmatter");
+    editBtn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    editBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.jumpToEdit(view, this.editPos);
+    });
+
+    header.append(toggleBtn, editBtn);
+    card.appendChild(header);
+
+    if (!this.collapsed) {
+      const body = document.createElement("div");
+      body.className = "cm-lp-fm-body";
+
+      if (this.fields.length === 0) {
+        const emptyRow = document.createElement("div");
+        emptyRow.className = "cm-lp-fm-empty-row";
+        emptyRow.textContent = "No properties — click to edit YAML";
+        emptyRow.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.jumpToEdit(view, this.editPos);
+        });
+        body.appendChild(emptyRow);
+      } else {
+        const list = document.createElement("dl");
+        list.className = "cm-lp-fm-list";
+        for (const field of this.fields) {
+          const row = document.createElement("div");
+          row.className = "cm-lp-fm-row";
+          row.dataset.fmKey = field.key;
+          row.title = `Click to edit "${field.key}"`;
+
+          const dt = document.createElement("dt");
+          dt.className = "cm-lp-fm-key";
+          dt.textContent = field.key;
+
+          const dd = document.createElement("dd");
+          dd.className = "cm-lp-fm-val";
+          this.renderFieldValue(dd, field);
+
+          row.addEventListener("click", (e) => {
+            if (window.getSelection()?.toString()) return;
+            e.stopPropagation();
+            this.jumpToEdit(view, field.lineTo);
+          });
+
+          row.append(dt, dd);
+          list.appendChild(row);
+        }
+        body.appendChild(list);
+      }
+
+      card.appendChild(body);
+    }
+
+    return card;
   }
 }
 
@@ -449,12 +923,28 @@ function collectInlineDecorations(
 
 /**
  * Creates the CodeMirror 6 Obsidian-style Live Preview extension bundle:
- * - Block StateField: interactive editable GFM TableWidgets, collapsible YAML frontmatter pill,
+ * - Block StateField: interactive editable GFM TableWidgets, collapsible YAML frontmatter properties card,
  *   and standalone image embed previews.
  * - Inline ViewPlugin: cursor-aware syntax hiding for headings, bold/italic/strike/highlight/code,
  *   wikilinks, markdown links, clickable checkboxes, clean bullets, blockquotes, HRs, and #tags.
  */
 export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension[] {
+  const frontmatterCollapsedField = StateField.define<boolean>({
+    create: () => false,
+    update(value, tr) {
+      let next = value;
+      for (const eff of tr.effects) {
+        if (eff.is(setFrontmatterCollapsedEffect)) {
+          next = eff.value;
+        }
+      }
+      if (next && tr.docChanged && !findFrontmatterRange(tr.state)) {
+        next = false;
+      }
+      return next;
+    },
+  });
+
   const rawTableField = StateField.define<{ from: number; to: number } | null>({
     create: () => null,
     update(value, tr) {
@@ -492,7 +982,7 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
     const blocks: Array<{ from: number; to: number; deco: Decoration }> = [];
     const occupiedLines = new Set<number>();
 
-    // 1. Collapsible Frontmatter
+    // 1. Collapsible Frontmatter Properties Card
     const fm = findFrontmatterRange(state);
     if (fm) {
       let cursorInFm = false;
@@ -501,12 +991,24 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
         if (activeLines.has(ln)) cursorInFm = true;
       }
       if (!cursorInFm) {
-        const editPos = state.doc.lines >= 2 ? state.doc.line(2).from : 0;
+        const collapsed = state.field(frontmatterCollapsedField, false) ?? false;
+        const editPos =
+          fm.fields.length > 0
+            ? fm.fields[0].lineTo
+            : state.doc.lines >= 2
+              ? state.doc.line(2).from
+              : 0;
         blocks.push({
           from: fm.from,
           to: fm.to,
           deco: Decoration.replace({
-            widget: new FrontmatterPillWidget(fm.count, editPos),
+            widget: new FrontmatterPropertiesWidget(
+              fm.fields,
+              fm.raw,
+              editPos,
+              collapsed,
+              opts,
+            ),
             block: true,
           }),
         });
@@ -585,7 +1087,9 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
       if (
         tr.docChanged ||
         tr.selection ||
-        tr.effects.some((e) => e.is(editRawTableEffect))
+        tr.effects.some(
+          (e) => e.is(editRawTableEffect) || e.is(setFrontmatterCollapsedEffect),
+        )
       ) {
         return buildBlockDecorations(tr.state);
       }
@@ -816,6 +1320,7 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
 
   return [
     EditorView.editorAttributes.of({ class: "cm-live-preview" }),
+    frontmatterCollapsedField,
     rawTableField,
     livePreviewBlockField,
     livePreviewInlinePlugin,
