@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  createWikilinkResolver,
   extractExcalidrawTextPreview,
+  parseWikilinkInner,
   renderMarkdown,
+  resolveParsedWikilink,
   stripFrontmatter,
   toggleTaskCheckbox,
 } from "./markdown";
+import type { FileEntry, NoteLink } from "./types";
 
 describe("OFM Markdown rendering", () => {
   it("strips YAML frontmatter from rendered preview", () => {
@@ -28,11 +32,87 @@ describe("OFM Markdown rendering", () => {
 
     expect(html).toContain('data-wikilink-target="Why Plain Text"');
     expect(html).toContain('data-resolved-path="Why Plain Text.md"');
+    expect(html).toContain('title="Why Plain Text.md"');
     expect(html).toContain(">plain text</a>");
     expect(html).toContain('class="internal-link is-unresolved"');
+    expect(html).toContain('title="Missing Note — not created yet (click to create)"');
     expect(html).toContain('data-wikilink-heading="Goals"');
     expect(html).toContain(">Why Plain Text › Goals</a>");
     expect(html).toContain('data-wikilink-heading="Local"');
+  });
+
+  it("resolves wikilinks accurately across shortest-path, relative, sub-vault, assets, and deleted notes", () => {
+    const files: FileEntry[] = [
+      { path: "Why Plain Text.md", name: "Why Plain Text.md", basename: "Why Plain Text", aliases: [], mtime: "" },
+      { path: "Projects/Docs/Feature Flags.md", name: "Feature Flags.md", basename: "Feature Flags", aliases: [], mtime: "" },
+      { path: "Projects/Tickets/Sibling.md", name: "Sibling.md", basename: "Sibling", aliases: [], mtime: "" },
+      { path: "Projects/Excalidraw/System.excalidraw.md", name: "System.excalidraw.md", basename: "System.excalidraw", aliases: [], mtime: "" },
+      { path: "Deep/Nested/Guide.md", name: "Guide.md", basename: "Guide", aliases: [], mtime: "" },
+    ];
+    const staleLinks: NoteLink[] = [
+      {
+        raw: "[[Deleted Note]]",
+        target: "Deleted Note",
+        resolvedPath: "Deleted Note.md",
+        heading: "",
+        alias: "",
+        embed: false,
+      },
+    ];
+    const assets = ["attachments/Diagram.png"];
+
+    const resolve = createWikilinkResolver(
+      "Projects/Tickets/API Integration.md",
+      files,
+      staleLinks,
+      assets,
+    );
+
+    // Exact & case-insensitive shortest-path
+    expect(resolve("Why Plain Text")).toEqual({ resolved: true, path: "Why Plain Text.md" });
+    expect(resolve("why plain text")).toEqual({ resolved: true, path: "Why Plain Text.md" });
+    expect(resolve("Why Plain Text.md")).toEqual({ resolved: true, path: "Why Plain Text.md" });
+
+    // Sub-vault ancestor resolution (Projects/Tickets -> Projects/Docs/Feature Flags.md)
+    expect(resolve("Docs/Feature Flags")).toEqual({
+      resolved: true,
+      path: "Projects/Docs/Feature Flags.md",
+    });
+
+    // Explicit relative paths (./ and ../) and escape guard
+    expect(resolve("./Sibling")).toEqual({ resolved: true, path: "Projects/Tickets/Sibling.md" });
+    expect(resolve("../Docs/Feature Flags")).toEqual({
+      resolved: true,
+      path: "Projects/Docs/Feature Flags.md",
+    });
+    expect(resolve("../../../Outside")).toEqual({ resolved: false });
+
+    // Suffix path match & Excalidraw stem & asset path
+    expect(resolve("Nested/Guide")).toEqual({ resolved: true, path: "Deep/Nested/Guide.md" });
+    expect(resolve("System.excalidraw")).toEqual({
+      resolved: true,
+      path: "Projects/Excalidraw/System.excalidraw.md",
+    });
+    expect(resolve("Diagram.png")).toEqual({ resolved: true, path: "attachments/Diagram.png" });
+
+    // Non-existent & deleted .md note (ignores stale NoteLink entry)
+    expect(resolve("Does Not Exist")).toEqual({ resolved: false });
+    expect(resolve("Deleted Note")).toEqual({ resolved: false });
+
+    // Parsed wikilinks: same-note heading is resolved; missing note with heading is unresolved
+    expect(
+      resolveParsedWikilink(
+        parseWikilinkInner("#Local Heading", false, "[[#Local Heading]]"),
+        resolve,
+        "Projects/Tickets/API Integration.md",
+      ),
+    ).toEqual({ resolved: true, path: "Projects/Tickets/API Integration.md" });
+    expect(
+      resolveParsedWikilink(
+        parseWikilinkInner("Missing#Section", false, "[[Missing#Section]]"),
+        resolve,
+      ),
+    ).toEqual({ resolved: false });
   });
 
   it("supports escaped pipe wikilinks inside GFM tables", () => {

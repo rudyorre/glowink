@@ -147,6 +147,17 @@ function hasPathInTree(nodes: TreeNode[], target: string): boolean {
   return false;
 }
 
+function collectAssetPaths(nodes: TreeNode[], out: string[] = []): string[] {
+  for (const node of nodes) {
+    if (node.type === "file" && !node.name.toLowerCase().endsWith(".md")) {
+      out.push(node.path);
+    } else if (node.type === "dir" && node.children) {
+      collectAssetPaths(node.children, out);
+    }
+  }
+  return out;
+}
+
 function remapMovedPath(
   path: string,
   moves: Array<{ fromPath: string; toPath: string; isDir: boolean }>,
@@ -165,6 +176,7 @@ export class VaultApp {
   private authStatus: AuthStatus | null = null;
   private files: FileEntry[] = [];
   private tree: TreeNode[] = [];
+  private assetPaths: string[] = [];
   private noteCount = 0;
 
   private currentNote: NoteResponse | null = null;
@@ -691,6 +703,8 @@ export class VaultApp {
       livePreview: this.viewMode === "live",
       getFiles: () => this.files,
       getCurrentLinks: () => this.currentNote?.links ?? [],
+      getCurrentNotePath: () => this.currentNote?.path ?? "",
+      getAssetPaths: () => this.assetPaths,
       onChange: (content) => this.handleEditorChange(content),
       onSaveShortcut: () => void this.saveCurrentNote(),
       onWikilinkClick: (link: ParsedWikilink) =>
@@ -824,11 +838,28 @@ export class VaultApp {
     ]);
     if (treeRes) {
       this.tree = treeRes.root ?? [];
+      this.assetPaths = collectAssetPaths(this.tree);
       this.noteCount = treeRes.noteCount ?? 0;
       this.applyVaultScope();
     }
     if (filesRes) {
       this.files = filesRes.files ?? [];
+    }
+    if (treeRes || filesRes) {
+      this.editor?.refreshLinks();
+      if (
+        this.currentNote &&
+        this.viewMode === "reading" &&
+        (!isExcalidrawNote(this.currentNote) || this.excalidrawRawMode)
+      ) {
+        this.preview.render(
+          this.currentContent,
+          this.currentNote.path,
+          this.files,
+          this.currentNote.links ?? [],
+          this.assetPaths,
+        );
+      }
     }
   }
 
@@ -1000,7 +1031,13 @@ export class VaultApp {
         this.renderExcalidrawCard(note);
       } else {
         this.editor.setContent(normalizedContent);
-        this.preview.render(normalizedContent, note.path, this.files, note.links ?? []);
+        this.preview.render(
+          normalizedContent,
+          note.path,
+          this.files,
+          note.links ?? [],
+          this.assetPaths,
+        );
       }
 
       this.syncSurfaceVisibility();
@@ -1162,7 +1199,13 @@ export class VaultApp {
     editRawBtn.addEventListener("click", () => {
       this.excalidrawRawMode = true;
       this.editor.setContent(this.currentContent);
-      this.preview.render(this.currentContent, note.path, this.files, note.links ?? []);
+      this.preview.render(
+        this.currentContent,
+        note.path,
+        this.files,
+        note.links ?? [],
+        this.assetPaths,
+      );
       this.syncSurfaceVisibility();
       this.editor.focus();
     });
@@ -1294,6 +1337,7 @@ export class VaultApp {
             this.currentNote.path,
             this.files,
             this.currentNote.links ?? [],
+            this.assetPaths,
           );
         }
       }, PREVIEW_DEBOUNCE_MS);
@@ -1399,6 +1443,7 @@ export class VaultApp {
       this.currentNote.tags = updated.tags;
       this.currentNote.frontmatter = updated.frontmatter;
       this.infoDrawer.render(this.currentNote);
+      this.editor?.refreshLinks();
     } catch {
       // Ignore transient meta refresh error
     }
@@ -1419,7 +1464,13 @@ export class VaultApp {
 
     this.currentContent = updated;
     this.editor.replaceContentPreservingCursor(updated);
-    this.preview.render(updated, this.currentNote.path, this.files, this.currentNote.links ?? []);
+    this.preview.render(
+      updated,
+      this.currentNote.path,
+      this.files,
+      this.currentNote.links ?? [],
+      this.assetPaths,
+    );
     if (this.saveState !== "conflict") {
       await this.saveCurrentNote();
     }
@@ -2155,6 +2206,7 @@ export class VaultApp {
         this.currentNote.path,
         this.files,
         this.currentNote.links ?? [],
+        this.assetPaths,
       );
     }
     if (mode !== "reading") {

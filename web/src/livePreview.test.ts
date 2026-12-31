@@ -4,26 +4,43 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NoteEditor } from "./editor";
 import {
   createLivePreviewExtensions,
+  createSourceWikilinkExtension,
   findFrontmatterRange,
   initialCursorAfterFrontmatter,
+  refreshLinksEffect,
 } from "./livePreview";
+import type { FileEntry } from "./types";
 
-function createLiveView(doc: string, callbacks?: {
+function makeFile(path: string): FileEntry {
+  const name = path.split("/").pop() ?? path;
+  const basename = name.replace(/\.md$/i, "");
+  return { path, name, basename, aliases: [], mtime: "" };
+}
+
+function createLiveView(doc: string, options?: {
+  files?: FileEntry[] | (() => FileEntry[]);
+  currentNotePath?: string;
   onWikilinkClick?: ReturnType<typeof vi.fn>;
   onExternalUrlClick?: ReturnType<typeof vi.fn>;
   onTagClick?: ReturnType<typeof vi.fn>;
 }): { view: EditorView; host: HTMLElement } {
   const host = document.createElement("div");
   document.body.appendChild(host);
+  const filesOpt = options?.files;
+  const getFiles: () => FileEntry[] =
+    typeof filesOpt === "function"
+      ? filesOpt
+      : () => filesOpt ?? [];
   const state = EditorState.create({
     doc,
     selection: { anchor: doc.length }, // place cursor at very end so earlier lines are non-active
     extensions: [
       createLivePreviewExtensions({
-        getFiles: () => [],
-        onWikilinkClick: callbacks?.onWikilinkClick ?? vi.fn(),
-        onExternalUrlClick: callbacks?.onExternalUrlClick ?? vi.fn(),
-        onTagClick: callbacks?.onTagClick,
+        getFiles,
+        getCurrentNotePath: () => options?.currentNotePath ?? "",
+        onWikilinkClick: options?.onWikilinkClick ?? vi.fn(),
+        onExternalUrlClick: options?.onExternalUrlClick ?? vi.fn(),
+        onTagClick: options?.onTagClick,
       }),
     ],
   });
@@ -304,5 +321,104 @@ describe("CodeMirror Live Preview & Interactive TableWidget", () => {
     ).toBe("rudy");
 
     editor.destroy();
+  });
+
+  it("distinguishes existing vs non-existent wikilinks in Live Preview, Properties card, active lines, and updates live on vault changes", () => {
+    let vaultFiles: FileEntry[] = [makeFile("Existing Note.md"), makeFile("Projects/Index.md")];
+    const doc = [
+      "---",
+      'parent: "[[Projects/Index|Index]]"',
+      'next: "[[Planned Note]]"',
+      "---",
+      "",
+      "Links: [[Existing Note]], [[Missing Note]], [[Missing Note | Ghost Alias]], and [[#Overview]]",
+      "Active cursor line",
+    ].join("\n");
+
+    const { view, host } = createLiveView(doc, {
+      files: () => vaultFiles,
+      currentNotePath: "Daily/Today.md",
+    });
+
+    // Properties card: resolved vs unresolved
+    const parentLink = host.querySelector<HTMLButtonElement>(
+      '.cm-lp-fm-row[data-fm-key="parent"] .cm-lp-fm-link',
+    )!;
+    const nextLink = host.querySelector<HTMLButtonElement>(
+      '.cm-lp-fm-row[data-fm-key="next"] .cm-lp-fm-link',
+    )!;
+    expect(parentLink.classList.contains("is-unresolved")).toBe(false);
+    expect(nextLink.classList.contains("is-unresolved")).toBe(true);
+    expect(nextLink.title).toContain("not created yet");
+
+    // Non-active Live Preview body line
+    const bodyLinks = Array.from(host.querySelectorAll<HTMLElement>(".cm-lp-link"));
+    expect(bodyLinks.map((el) => [el.textContent, el.classList.contains("is-unresolved")])).toEqual([
+      ["Existing Note", false],
+      ["Missing Note", true],
+      ["Ghost Alias", true],
+      ["#Overview", false],
+    ]);
+
+    // Move cursor onto the links line: raw [[...]] syntax appears while keeping resolved vs unresolved distinction
+    const linksLineStart = view.state.doc.line(6).from;
+    view.dispatch({ selection: { anchor: linksLineStart + 1 } });
+    const rawLinks = Array.from(host.querySelectorAll<HTMLElement>(".cm-wikilink"));
+    expect(rawLinks.some((el) => el.textContent === "Existing Note" && !el.classList.contains("is-unresolved"))).toBe(true);
+    expect(rawLinks.some((el) => el.textContent === "Missing Note" && el.classList.contains("is-unresolved"))).toBe(true);
+    expect(host.querySelectorAll(".cm-wikilink-bracket").length).toBeGreaterThan(0);
+
+    // Move cursor back to bottom line, then simulate creating Missing Note.md and Planned Note.md
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    vaultFiles = [...vaultFiles, makeFile("Missing Note.md"), makeFile("Planned Note.md")];
+    view.dispatch({ effects: refreshLinksEffect.of(undefined) });
+
+    const refreshedBodyLinks = Array.from(host.querySelectorAll<HTMLElement>(".cm-lp-link"));
+    expect(refreshedBodyLinks.every((el) => !el.classList.contains("is-unresolved"))).toBe(true);
+    const refreshedNext = host.querySelector<HTMLButtonElement>(
+      '.cm-lp-fm-row[data-fm-key="next"] .cm-lp-fm-link',
+    )!;
+    expect(refreshedNext.classList.contains("is-unresolved")).toBe(false);
+
+    view.destroy();
+  });
+
+  it("highlights resolved vs unresolved wikilinks in Source Mode while skipping code blocks and inline code", () => {
+    let vaultFiles: FileEntry[] = [makeFile("Known.md")];
+    const doc = [
+      "See [[Known]] and [[Unknown|Draft]] and `[[Inline Code]]`",
+      "```md",
+      "[[Fenced Code]]",
+      "```",
+    ].join("\n");
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        extensions: [
+          createSourceWikilinkExtension({
+            getFiles: () => vaultFiles,
+          }),
+        ],
+      }),
+      parent: host,
+    });
+
+    const marks = Array.from(host.querySelectorAll<HTMLElement>(".cm-wikilink"));
+    expect(marks.map((m) => [m.textContent, m.classList.contains("is-unresolved")])).toEqual([
+      ["Known", false],
+      ["Unknown", true],
+      ["Draft", true],
+    ]);
+
+    // Creating Unknown.md updates Source Mode decorations on refreshLinksEffect
+    vaultFiles = [...vaultFiles, makeFile("Unknown.md")];
+    view.dispatch({ effects: refreshLinksEffect.of(undefined) });
+    const updatedMarks = Array.from(host.querySelectorAll<HTMLElement>(".cm-wikilink"));
+    expect(updatedMarks.every((m) => !m.classList.contains("is-unresolved"))).toBe(true);
+
+    view.destroy();
   });
 });

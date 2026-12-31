@@ -16,7 +16,7 @@ import {
 } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, StateEffect, StateField } from "@codemirror/state";
+import { Compartment, EditorState, type Extension, StateEffect, StateField } from "@codemirror/state";
 import {
   drawSelection,
   dropCursor,
@@ -36,10 +36,18 @@ import { tags as t } from "@lezer/highlight";
 import { vim } from "@replit/codemirror-vim";
 import {
   createLivePreviewExtensions,
+  createSourceWikilinkExtension,
   initialCursorAfterFrontmatter,
+  refreshLinksEffect,
   setFrontmatterCollapsedEffect,
 } from "./livePreview";
-import { parseWikilinkInner, type ParsedWikilink } from "./markdown";
+import {
+  createWikilinkResolver,
+  parseWikilinkInner,
+  resolveParsedWikilink,
+  type LinkResolution,
+  type ParsedWikilink,
+} from "./markdown";
 import type { FileEntry, NoteLink, ViewMode } from "./types";
 
 export interface NoteEditorOptions {
@@ -49,6 +57,8 @@ export interface NoteEditorOptions {
   livePreview?: boolean;
   getFiles: () => FileEntry[];
   getCurrentLinks?: () => NoteLink[];
+  getCurrentNotePath?: () => string;
+  getAssetPaths?: () => string[];
   onChange: (content: string) => void;
   onSaveShortcut: () => void;
   onWikilinkClick: (link: ParsedWikilink) => void;
@@ -421,8 +431,9 @@ function openExternalUrl(url: string): void {
 
 const setActiveLinkEffect = StateEffect.define<DocEditorLink | null>();
 
-function buildLinkTooltip(
+export function buildLinkTooltip(
   docLink: DocEditorLink,
+  resolveWikilink: (link: ParsedWikilink) => LinkResolution,
   onWikilinkClick: (link: ParsedWikilink) => void,
   onDismiss: () => void,
 ): Tooltip {
@@ -449,11 +460,18 @@ function buildLinkTooltip(
         dom.appendChild(a);
       } else {
         const wiki = docLink.link.wikilink;
+        const resolution = resolveWikilink(wiki);
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "cm-link-tooltip-action";
+        btn.className = `cm-link-tooltip-action${resolution.resolved ? "" : " is-unresolved"}`;
         const label = wiki.target || (wiki.heading ? `#${wiki.heading}` : wiki.raw);
-        btn.textContent = `Open ${label} →`;
+        if (resolution.resolved) {
+          btn.textContent = `Open ${label} →`;
+          if (resolution.path) btn.title = resolution.path;
+        } else {
+          btn.textContent = `Create ${label} →`;
+          btn.title = `${label} — not created yet`;
+        }
         btn.addEventListener("click", (e) => {
           e.preventDefault();
           onDismiss();
@@ -583,11 +601,23 @@ export class NoteEditor {
   private lineNumCompartment = new Compartment();
   private livePreviewCompartment = new Compartment();
   private livePreviewExtensions: ReturnType<typeof createLivePreviewExtensions>;
+  private sourceWikilinkExtension: Extension;
   private livePreviewEnabled: boolean;
   private suppressChange = false;
 
   constructor(private opts: NoteEditorOptions) {
     this.livePreviewEnabled = Boolean(opts.livePreview);
+    const resolveEditorWikilink = (wiki: ParsedWikilink): LinkResolution => {
+      const currentPath = this.opts.getCurrentNotePath?.() ?? "";
+      const resolve = createWikilinkResolver(
+        currentPath,
+        this.opts.getFiles(),
+        this.opts.getCurrentLinks?.() ?? [],
+        this.opts.getAssetPaths?.() ?? [],
+      );
+      return resolveParsedWikilink(wiki, resolve, currentPath);
+    };
+
     const activateLink = (docLink: DocEditorLink): void => {
       if (docLink.link.kind === "url") {
         openExternalUrl(docLink.link.url);
@@ -619,7 +649,12 @@ export class NoteEditor {
         showTooltip.compute([field], (state) => {
           const active = state.field(field);
           if (!active) return null;
-          return buildLinkTooltip(active, this.opts.onWikilinkClick, dismissClickTooltip);
+          return buildLinkTooltip(
+            active,
+            resolveEditorWikilink,
+            this.opts.onWikilinkClick,
+            dismissClickTooltip,
+          );
         }),
     });
 
@@ -631,7 +666,12 @@ export class NoteEditor {
         if (clicked && clicked.from === found.from && clicked.to === found.to) {
           return null;
         }
-        return buildLinkTooltip(found, this.opts.onWikilinkClick, dismissClickTooltip);
+        return buildLinkTooltip(
+          found,
+          resolveEditorWikilink,
+          this.opts.onWikilinkClick,
+          dismissClickTooltip,
+        );
       },
       { hoverTime: 160, hideOnChange: true },
     );
@@ -753,10 +793,19 @@ export class NoteEditor {
     this.livePreviewExtensions = createLivePreviewExtensions({
       getFiles: opts.getFiles,
       getCurrentLinks: opts.getCurrentLinks,
+      getCurrentNotePath: opts.getCurrentNotePath,
+      getAssetPaths: opts.getAssetPaths,
       onWikilinkClick: opts.onWikilinkClick,
       onExternalUrlClick: (url) => openExternalUrl(url),
       onTagClick: opts.onTagClick,
       onSaveShortcut: opts.onSaveShortcut,
+    });
+
+    this.sourceWikilinkExtension = createSourceWikilinkExtension({
+      getFiles: opts.getFiles,
+      getCurrentLinks: opts.getCurrentLinks,
+      getCurrentNotePath: opts.getCurrentNotePath,
+      getAssetPaths: opts.getAssetPaths,
     });
 
     const state = EditorState.create({
@@ -764,7 +813,9 @@ export class NoteEditor {
       extensions: [
         this.vimCompartment.of(opts.vimMode ? vim() : []),
         this.lineNumCompartment.of(opts.showLineNumber ? [lineNumbers(), highlightActiveLineGutter()] : []),
-        this.livePreviewCompartment.of(opts.livePreview ? this.livePreviewExtensions : []),
+        this.livePreviewCompartment.of(
+          opts.livePreview ? this.livePreviewExtensions : this.sourceWikilinkExtension,
+        ),
         history(),
         drawSelection(),
         dropCursor(),
@@ -875,7 +926,11 @@ export class NoteEditor {
       this.view.dispatch({
         changes: { from: 0, to: this.view.state.doc.length, insert: content },
         selection: { anchor },
-        effects: [setActiveLinkEffect.of(null), setFrontmatterCollapsedEffect.of(false)],
+        effects: [
+          setActiveLinkEffect.of(null),
+          setFrontmatterCollapsedEffect.of(false),
+          refreshLinksEffect.of(undefined),
+        ],
         scrollIntoView: true,
       });
     } finally {
@@ -922,9 +977,16 @@ export class NoteEditor {
         : 0;
     this.view.dispatch({
       effects: this.livePreviewCompartment.reconfigure(
-        enabled ? this.livePreviewExtensions : [],
+        enabled ? this.livePreviewExtensions : this.sourceWikilinkExtension,
       ),
       ...(anchor > 0 ? { selection: { anchor } } : {}),
+    });
+  }
+
+  /** Re-evaluates resolved vs unresolved wikilink decorations against the latest vault file list. */
+  refreshLinks(): void {
+    this.view.dispatch({
+      effects: [refreshLinksEffect.of(undefined), setActiveLinkEffect.of(null)],
     });
   }
 
