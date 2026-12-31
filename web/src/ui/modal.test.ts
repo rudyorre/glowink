@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
+import { resetLocalFontsCacheForTests } from "../fonts";
 import { openChoiceDialog, openQuickSwitcher, openSettingsDialog } from "./modal";
 
 describe("Quick Switcher modal", () => {
@@ -7,6 +8,8 @@ describe("Quick Switcher modal", () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     document.body.innerHTML = "";
+    delete (window as { queryLocalFonts?: unknown }).queryLocalFonts;
+    resetLocalFontsCacheForTests();
   });
 
   it("preserves server-side fuzzy matches returned by /api/files?q=...", async () => {
@@ -475,10 +478,17 @@ describe("Quick Switcher modal", () => {
     const ifaceMenu = document.querySelector<HTMLElement>("#settings-font-interface-listbox")!;
 
     // Focusing an already-populated input opens the dropdown showing ALL options (not filtered to 1 item)
+    expect(ifaceInput.getAttribute("aria-haspopup")).toBe("listbox");
+    expect(ifaceInput.getAttribute("aria-describedby")).toBe("settings-font-interface-hint");
     ifaceInput.dispatchEvent(new FocusEvent("focus"));
     expect(ifaceMenu.classList.contains("is-hidden")).toBe(false);
     const allOptions = ifaceMenu.querySelectorAll(".font-combobox-option");
     expect(allOptions.length).toBeGreaterThan(25);
+    // Options are non-tabbable <div role="option"> elements per WAI-ARIA APG
+    expect(allOptions[0].tagName).toBe("DIV");
+    expect(allOptions[0].getAttribute("tabindex")).toBeNull();
+    const liveStatus = ifaceInput.closest(".font-combobox")!.querySelector<HTMLElement>('[role="status"]')!;
+    expect(liveStatus.textContent).toMatch(/\d+ font options available\./);
     const scpOption = ifaceMenu.querySelector<HTMLElement>('.font-combobox-option.is-selected[data-font-value="Source Code Pro"]')!;
     expect(scpOption).not.toBeNull();
     // Catalog options render their name in their own typeface; Default row keeps UI font
@@ -530,5 +540,66 @@ describe("Quick Switcher modal", () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await expect(promise).resolves.toBe(false);
     expect(document.getElementById("glowink-webfonts-preview")).toBeNull();
+  });
+
+  it("supports per-field Font size Reset with aria-valuetext and opt-in Detect local fonts", async () => {
+    (window as { queryLocalFonts?: () => Promise<Array<{ family: string }>> }).queryLocalFonts = vi
+      .fn()
+      .mockResolvedValue([{ family: "Maple Mono" }, { family: "Iosevka" }]);
+
+    const onPreviewFonts = vi.fn();
+    const promise = openSettingsDialog({
+      activeVault: "",
+      vimMode: true,
+      showLineNumber: true,
+      initialTab: "appearance",
+      fonts: {
+        interfaceFontFamily: "",
+        textFontFamily: "",
+        monospaceFontFamily: "",
+        baseFontSize: 20,
+      },
+      configs: [
+        {
+          vault: "",
+          label: "vault",
+          enabled: true,
+          folder: "",
+          format: "YYYY-MM-DD",
+          template: "",
+          hasCustomConfig: false,
+        },
+      ],
+      onPreviewFonts,
+      onSave: vi.fn().mockResolvedValue(undefined),
+    });
+
+    const sizeInput = document.querySelector<HTMLInputElement>('input[name="baseFontSize"]')!;
+    const sizeResetBtn = document.querySelector<HTMLButtonElement>(".settings-size-reset")!;
+    expect(sizeInput.getAttribute("aria-valuetext")).toBe("20 pixels");
+    expect(sizeInput.getAttribute("aria-describedby")).toBe("settings-font-size-hint");
+    expect(sizeResetBtn.classList.contains("is-hidden")).toBe(false);
+
+    // Clicking per-field Reset returns font size to 16px and hides the Reset button
+    sizeResetBtn.click();
+    expect(sizeInput.value).toBe("16");
+    expect(sizeInput.getAttribute("aria-valuetext")).toBe("16 pixels");
+    expect(sizeResetBtn.classList.contains("is-hidden")).toBe(true);
+    expect(onPreviewFonts).toHaveBeenLastCalledWith(expect.objectContaining({ baseFontSize: 16 }));
+
+    // Clicking Detect local fonts appends installed OS fonts to combobox lists
+    const detectBtn = document.querySelector<HTMLButtonElement>(".settings-detect-fonts-btn")!;
+    expect(detectBtn).not.toBeNull();
+    detectBtn.click();
+    await vi.waitFor(() => expect(detectBtn.textContent).toBe("Local fonts (2)"));
+
+    const monoInput = document.querySelector<HTMLInputElement>('input[name="monospaceFontFamily"]')!;
+    monoInput.dispatchEvent(new FocusEvent("focus"));
+    const monoMenu = document.querySelector<HTMLElement>("#settings-font-monospace-listbox")!;
+    expect(monoMenu.querySelector('[data-font-value="Iosevka"]')).not.toBeNull();
+    expect(monoMenu.querySelector('[data-font-value="Maple Mono"]')).not.toBeNull();
+
+    document.querySelector<HTMLButtonElement>(".settings-actions .btn-secondary")!.click();
+    await expect(promise).resolves.toBe(false);
   });
 });

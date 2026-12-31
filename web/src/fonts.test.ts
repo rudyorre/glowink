@@ -9,9 +9,13 @@ import {
   ensurePreviewWebFontsLoaded,
   fontsEqual,
   formatCssFontStack,
+  getCachedLocalFonts,
+  isLocalFontAccessSupported,
   normalizeFontFamily,
   normalizeFontSettings,
   parseFontList,
+  queryInstalledLocalFonts,
+  resetLocalFontsCacheForTests,
   resolveVaultFonts,
 } from "./fonts";
 
@@ -20,6 +24,8 @@ describe("fonts", () => {
     document.documentElement.removeAttribute("style");
     document.getElementById("glowink-webfonts")?.remove();
     document.getElementById("glowink-webfonts-preview")?.remove();
+    delete (window as { queryLocalFonts?: unknown }).queryLocalFonts;
+    resetLocalFontsCacheForTests();
   });
 
   it("parses, normalizes, deduplicates, and sanitizes Obsidian comma-separated font lists", () => {
@@ -214,5 +220,23 @@ describe("fonts", () => {
       baseFontSize: 18,
     });
     expect(resolveVaultFonts(config, "Unknown")).toEqual(DEFAULT_FONT_SETTINGS);
+  });
+
+  it("detects installed local fonts via Local Font Access API, filtering private dot-fonts and catalog duplicates", async () => {
+    expect(isLocalFontAccessSupported()).toBe(false);
+    expect(await queryInstalledLocalFonts()).toEqual([]);
+
+    (window as { queryLocalFonts?: () => Promise<Array<{ family: string }>> }).queryLocalFonts = async () => [
+      { family: ".SF NS" },
+      { family: "Inter" },
+      { family: "Maple Mono" },
+      { family: "maple mono" },
+      { family: "Avenir Next" },
+    ];
+
+    expect(isLocalFontAccessSupported()).toBe(true);
+    const detected = await queryInstalledLocalFonts();
+    expect(detected).toEqual(["Avenir Next", "Maple Mono"]);
+    expect(getCachedLocalFonts()).toEqual(["Avenir Next", "Maple Mono"]);
   });
 });

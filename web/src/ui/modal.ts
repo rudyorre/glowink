@@ -150,19 +150,25 @@ export function openQuickSwitcher(opts: QuickSwitcherOptions): () => void {
     const actionItems: SwitcherItem[] = [];
 
     if (qLower && opts.actions && opts.actions.length > 0) {
+      const exactActions: SwitcherItem[] = [];
+      const fuzzyActions: SwitcherItem[] = [];
       for (const act of opts.actions) {
         const hay = `${act.title} ${act.subtitle ?? ""} ${act.keywords}`.toLowerCase();
-        if (fuzzyMatches(hay, qLower)) {
-          actionItems.push({
-            kind: "action",
-            title: act.title,
-            subtitle: act.subtitle ?? "",
-            path: "",
-            icon: act.icon,
-            onAction: act.onSelect,
-          });
+        const item: SwitcherItem = {
+          kind: "action",
+          title: act.title,
+          subtitle: act.subtitle ?? "",
+          path: "",
+          icon: act.icon,
+          onAction: act.onSelect,
+        };
+        if (act.title.toLowerCase().includes(qLower)) {
+          exactActions.push(item);
+        } else if (fuzzyMatches(hay, qLower)) {
+          fuzzyActions.push(item);
         }
       }
+      actionItems.push(...exactActions, ...fuzzyActions);
     }
 
     const matched: SwitcherItem[] = [];

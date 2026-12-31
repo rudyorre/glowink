@@ -411,6 +411,40 @@ describe("Modal focus restoration", () => {
     document.getElementById("glowink-webfonts")?.remove();
   });
 
+  it("adjusts and resets font size via Quick Switcher commands and persists via PUT /api/fonts", async () => {
+    const mounted = await mountTestApp();
+    app = mounted.app;
+
+    const saveFontsSpy = vi.spyOn(api, "saveFonts").mockImplementation(async (payload) => ({
+      config: payload,
+      fonts: [payload],
+    }));
+
+    // Increase font size (16 -> 17)
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true }));
+    const qsInput = document.querySelector<HTMLInputElement>(".qs-input")!;
+    qsInput.value = "increase font size";
+    qsInput.dispatchEvent(new Event("input"));
+    document.querySelector<HTMLButtonElement>(".qs-item.is-action")!.click();
+
+    await vi.waitFor(() =>
+      expect(saveFontsSpy).toHaveBeenCalledWith(expect.objectContaining({ vault: "", baseFontSize: 17 })),
+    );
+    expect(document.documentElement.style.getPropertyValue("--font-text-size")).toBe("17px");
+
+    // Reset font size (17 -> 16)
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true }));
+    const qsInput2 = document.querySelector<HTMLInputElement>(".qs-input")!;
+    qsInput2.value = "reset font size";
+    qsInput2.dispatchEvent(new Event("input"));
+    document.querySelector<HTMLButtonElement>(".qs-item.is-action")!.click();
+
+    await vi.waitFor(() =>
+      expect(saveFontsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ vault: "", baseFontSize: 16 })),
+    );
+    expect(document.documentElement.style.getPropertyValue("--font-text-size")).toBe("");
+  });
+
   it("shows the home screen with version, recent notes, and changelog when opened without ?note=", async () => {
     window.localStorage.setItem("glowink.lastNote", "README.md");
     const mounted = await mountTestApp({ note: undefined });

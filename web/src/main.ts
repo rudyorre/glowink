@@ -10,7 +10,10 @@ import {
 } from "./daily";
 import { NoteEditor, resolveInitialVimMode, resolveViewMode } from "./editor";
 import {
+  DEFAULT_BASE_FONT_SIZE,
   DEFAULT_FONT_SETTINGS,
+  MAX_SLIDER_FONT_SIZE,
+  MIN_SLIDER_FONT_SIZE,
   applyFontSettings,
   fontsEqual,
   resolveVaultFonts,
@@ -750,6 +753,41 @@ export class VaultApp {
     this.fonts = fonts;
     applyFontSettings(fonts);
     this.graphView?.refreshTheme();
+  }
+
+  private async adjustFontSize(targetSize: number): Promise<void> {
+    const clamped = Math.max(MIN_SLIDER_FONT_SIZE, Math.min(MAX_SLIDER_FONT_SIZE, Math.round(targetSize)));
+    if (clamped === this.fonts.baseFontSize) {
+      showToast(`Font size is already ${clamped}px`, "info", 1600);
+      return;
+    }
+    const prev = { ...this.fonts };
+    const next: FontSettings = { ...this.fonts, baseFontSize: clamped };
+    this.applyFonts(next);
+    try {
+      const res = await api.saveFonts({
+        vault: this.activeVault,
+        interfaceFontFamily: next.interfaceFontFamily,
+        textFontFamily: next.textFontFamily,
+        monospaceFontFamily: next.monospaceFontFamily,
+        baseFontSize: next.baseFontSize,
+      });
+      this.config.fonts = res.fonts;
+      if (this.activeVault === "") {
+        this.config.baseFontSize = res.config.baseFontSize;
+      }
+      void this.refreshGitStatus();
+      showToast(
+        clamped === DEFAULT_BASE_FONT_SIZE
+          ? `Font size reset to ${clamped}px`
+          : `Font size: ${clamped}px`,
+        "info",
+        1800,
+      );
+    } catch (err) {
+      this.applyFonts(prev);
+      showToast(err instanceof Error ? err.message : "Failed to update font size", "error");
+    }
   }
 
   private syncToolbarControls(): void {
@@ -2181,6 +2219,27 @@ export class VaultApp {
         keywords: "font fonts typography text size monospace interface appearance source code pro inter",
         icon: icons.edit,
         onSelect: () => void this.openSettings("appearance"),
+      },
+      {
+        title: "Increase Font Size",
+        subtitle: `${this.fonts.baseFontSize}px → ${Math.min(MAX_SLIDER_FONT_SIZE, this.fonts.baseFontSize + 1)}px`,
+        keywords: "increase font size bigger larger text zoom +",
+        icon: icons.plus,
+        onSelect: () => void this.adjustFontSize(this.fonts.baseFontSize + 1),
+      },
+      {
+        title: "Decrease Font Size",
+        subtitle: `${this.fonts.baseFontSize}px → ${Math.max(MIN_SLIDER_FONT_SIZE, this.fonts.baseFontSize - 1)}px`,
+        keywords: "decrease font size smaller text zoom -",
+        icon: icons.edit,
+        onSelect: () => void this.adjustFontSize(this.fonts.baseFontSize - 1),
+      },
+      {
+        title: "Reset Font Size",
+        subtitle: `Reset editor & reading font size to ${DEFAULT_BASE_FONT_SIZE}px`,
+        keywords: "reset font size default 16px normal text zoom",
+        icon: icons.refresh,
+        onSelect: () => void this.adjustFontSize(DEFAULT_BASE_FONT_SIZE),
       },
       {
         title: "Settings",

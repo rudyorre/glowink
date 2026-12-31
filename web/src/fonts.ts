@@ -95,6 +95,57 @@ export function getFontCatalogForRole(role: FontRole): FontCatalogEntry[] {
   );
 }
 
+interface LocalFontDataLike {
+  family?: string;
+}
+
+type WindowWithLocalFonts = Window & {
+  queryLocalFonts?: () => Promise<LocalFontDataLike[]>;
+};
+
+let cachedLocalFonts: string[] | null = null;
+
+export function isLocalFontAccessSupported(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof (window as WindowWithLocalFonts).queryLocalFonts === "function"
+  );
+}
+
+export function getCachedLocalFonts(): readonly string[] {
+  return cachedLocalFonts ?? [];
+}
+
+/**
+ * Prompts the browser's Local Font Access API (Chromium desktop) on explicit user click
+ * and returns deduplicated, sorted local font family names not already in FONT_CATALOG.
+ */
+export async function queryInstalledLocalFonts(): Promise<string[]> {
+  if (!isLocalFontAccessSupported()) return [];
+  const raw = await (window as WindowWithLocalFonts).queryLocalFonts!();
+  const catalogNames = new Set(FONT_CATALOG.map((e) => e.name.toLowerCase()));
+  const seen = new Set<string>();
+  const families: string[] = [];
+
+  for (const item of raw) {
+    const family = typeof item?.family === "string" ? item.family.trim() : "";
+    // Skip hidden/private OS system font faces (e.g. ".SF NS", ".AppleSystemUIFont")
+    if (!family || family.startsWith(".")) continue;
+    const key = family.toLowerCase();
+    if (catalogNames.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    families.push(family);
+  }
+
+  families.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  cachedLocalFonts = families;
+  return families;
+}
+
+export function resetLocalFontsCacheForTests(): void {
+  cachedLocalFonts = null;
+}
+
 /**
  * Verified Google Fonts CSS2 family specs, lazily loaded ONLY when a matching font is configured
  * so devices without the font installed locally (e.g. mobile Safari) still match Obsidian desktop.

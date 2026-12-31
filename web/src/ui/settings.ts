@@ -12,9 +12,12 @@ import {
   ensurePreviewWebFontsLoaded,
   fontsEqual,
   formatCatalogPreviewFontFamily,
+  getCachedLocalFonts,
   getFontCatalogForRole,
+  isLocalFontAccessSupported,
   normalizeFontSettings,
   parseFontList,
+  queryInstalledLocalFonts,
   type FontCatalogEntry,
   type FontRole,
   type FontSettings,
@@ -76,12 +79,13 @@ interface FontComboboxHandle {
   wrap: HTMLDivElement;
   input: HTMLInputElement;
   setValue: (value: string) => void;
+  setExtraLocalFonts: (families: readonly string[]) => void;
   isOpen: () => boolean;
   close: () => void;
 }
 
 interface ComboboxOptionItem {
-  kind: "default" | "catalog" | "custom";
+  kind: "default" | "catalog" | "installed" | "custom";
   value: string;
   label: string;
   meta: string;
@@ -113,11 +117,14 @@ function createFontCombobox(opts: {
   placeholder: string;
   defaultOptionLabel: string;
   role: FontRole;
+  initialLocalFonts?: readonly string[];
   onChange: (value: string) => void;
   onOpen?: () => void;
 }): FontComboboxHandle {
   const catalog = getFontCatalogForRole(opts.role);
+  let extraLocalFonts: string[] = [...(opts.initialLocalFonts ?? [])];
   const listboxId = `${opts.id}-listbox`;
+  const hintId = `${opts.id}-hint`;
 
   const wrap = document.createElement("div");
   wrap.className = "settings-font-field";
@@ -142,9 +149,11 @@ function createFontCombobox(opts: {
   input.autocomplete = "off";
   input.spellcheck = false;
   input.setAttribute("role", "combobox");
+  input.setAttribute("aria-haspopup", "listbox");
   input.setAttribute("aria-autocomplete", "list");
   input.setAttribute("aria-expanded", "false");
   input.setAttribute("aria-controls", listboxId);
+  input.setAttribute("aria-describedby", hintId);
 
   const clearBtn = document.createElement("button");
   clearBtn.type = "button";
@@ -152,13 +161,13 @@ function createFontCombobox(opts: {
   clearBtn.title = `Reset ${opts.label.toLowerCase()} to default`;
   clearBtn.setAttribute("aria-label", `Clear ${opts.label.toLowerCase()}`);
   clearBtn.tabIndex = -1;
-  clearBtn.innerHTML = icons.close;
+  clearBtn.innerHTML = `<span aria-hidden="true">${icons.close}</span>`;
 
   const toggleBtn = document.createElement("button");
   toggleBtn.type = "button";
   toggleBtn.className = "font-combobox-btn font-combobox-toggle";
   toggleBtn.title = `Show ${opts.label.toLowerCase()} options`;
-  toggleBtn.setAttribute("aria-label", `Toggle ${opts.label.toLowerCase()} options`);
+  toggleBtn.setAttribute("aria-hidden", "true");
   toggleBtn.tabIndex = -1;
   toggleBtn.innerHTML = icons.chevronDown;
 
@@ -170,9 +179,16 @@ function createFontCombobox(opts: {
   menu.setAttribute("role", "listbox");
   menu.setAttribute("aria-label", `${opts.label} options`);
 
-  combobox.append(inputWrap, menu);
+  const liveStatus = document.createElement("div");
+  liveStatus.className = "sr-only";
+  liveStatus.setAttribute("role", "status");
+  liveStatus.setAttribute("aria-live", "polite");
+  liveStatus.setAttribute("aria-atomic", "true");
+
+  combobox.append(inputWrap, menu, liveStatus);
 
   const hintEl = document.createElement("p");
+  hintEl.id = hintId;
   hintEl.className = "settings-hint";
   hintEl.textContent = opts.hint;
 
@@ -218,8 +234,25 @@ function createFontCombobox(opts: {
       });
     }
 
+    for (const family of extraLocalFonts) {
+      if (activeQuery && !family.toLowerCase().includes(activeQuery)) {
+        continue;
+      }
+      const escaped = family.replace(/"/g, '\\"');
+      result.push({
+        kind: "installed",
+        value: family,
+        label: family,
+        meta: "Installed",
+        selected: currentFamilies.has(family.toLowerCase()),
+        previewFontFamily: `"${escaped}", sans-serif`,
+      });
+    }
+
     if (activeQuery) {
-      const exactMatch = catalog.some((e) => e.name.toLowerCase() === activeQuery);
+      const exactMatch =
+        catalog.some((e) => e.name.toLowerCase() === activeQuery) ||
+        extraLocalFonts.some((f) => f.toLowerCase() === activeQuery);
       if (!exactMatch) {
         result.push({
           kind: "custom",
@@ -234,6 +267,23 @@ function createFontCombobox(opts: {
     return result;
   };
 
+  const announceCount = () => {
+    if (!open) {
+      liveStatus.textContent = "";
+      return;
+    }
+    const fontMatches = items.filter((item) => item.kind !== "custom").length;
+    if (fontMatches === 0) {
+      const { query } = splitActiveFontSegment(input.value);
+      liveStatus.textContent = query
+        ? `No catalog matches. Press Enter to use ${query}.`
+        : "No matching fonts.";
+      return;
+    }
+    liveStatus.textContent =
+      fontMatches === 1 ? "1 font option available." : `${fontMatches} font options available.`;
+  };
+
   const renderMenu = () => {
     menu.innerHTML = "";
     if (items.length === 0) {
@@ -242,18 +292,19 @@ function createFontCombobox(opts: {
       empty.textContent = "No matching fonts. Press Enter to use a local font name.";
       menu.appendChild(empty);
       input.removeAttribute("aria-activedescendant");
+      announceCount();
       return;
     }
 
     activeIdx = Math.max(0, Math.min(activeIdx, items.length - 1));
     items.forEach((item, idx) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.id = `${listboxId}-opt-${idx}`;
-      btn.className = `font-combobox-option${idx === activeIdx ? " is-active" : ""}${item.selected ? " is-selected" : ""}`;
-      btn.setAttribute("role", "option");
-      btn.setAttribute("aria-selected", String(item.selected));
-      btn.dataset.fontValue = item.value;
+      // Non-tabbable role="option" managed via aria-activedescendant (WAI-ARIA APG Combobox).
+      const optionEl = document.createElement("div");
+      optionEl.id = `${listboxId}-opt-${idx}`;
+      optionEl.className = `font-combobox-option${idx === activeIdx ? " is-active" : ""}${item.selected ? " is-selected" : ""}`;
+      optionEl.setAttribute("role", "option");
+      optionEl.setAttribute("aria-selected", String(item.selected));
+      optionEl.dataset.fontValue = item.value;
 
       const nameEl = document.createElement("span");
       nameEl.className = `font-combobox-name${item.previewFontFamily ? " is-specimen" : ""}`;
@@ -264,19 +315,28 @@ function createFontCombobox(opts: {
 
       const metaEl = document.createElement("span");
       metaEl.className = "font-combobox-meta";
-      metaEl.textContent = item.selected ? `✓ ${item.meta}` : item.meta;
+      if (item.selected) {
+        const check = document.createElement("span");
+        check.className = "font-combobox-check";
+        check.setAttribute("aria-hidden", "true");
+        check.textContent = "✓";
+        metaEl.append(check, document.createTextNode(` ${item.meta}`));
+      } else {
+        metaEl.textContent = item.meta;
+      }
 
-      btn.append(nameEl, metaEl);
-      btn.addEventListener("mouseenter", () => {
+      optionEl.append(nameEl, metaEl);
+      optionEl.addEventListener("mouseenter", () => {
         activeIdx = idx;
         syncActiveHighlight(false);
       });
       // Prevent blur on input so click always fires cleanly.
-      btn.addEventListener("mousedown", (e) => e.preventDefault());
-      btn.addEventListener("click", () => selectItem(item));
-      menu.appendChild(btn);
+      optionEl.addEventListener("mousedown", (e) => e.preventDefault());
+      optionEl.addEventListener("click", () => selectItem(item));
+      menu.appendChild(optionEl);
     });
     input.setAttribute("aria-activedescendant", `${listboxId}-opt-${activeIdx}`);
+    announceCount();
   };
 
   const syncActiveHighlight = (scroll = true) => {
@@ -300,6 +360,7 @@ function createFontCombobox(opts: {
     combobox.classList.remove("is-open");
     input.setAttribute("aria-expanded", "false");
     input.removeAttribute("aria-activedescendant");
+    liveStatus.textContent = "";
   };
 
   const openMenu = (filter: boolean) => {
@@ -358,7 +419,7 @@ function createFontCombobox(opts: {
       e.preventDefault();
       if (!open) {
         openMenu(false);
-      } else if (items.length > 0) {
+      } else if (!e.altKey && items.length > 0) {
         activeIdx = (activeIdx + 1) % items.length;
         syncActiveHighlight(true);
       }
@@ -410,6 +471,13 @@ function createFontCombobox(opts: {
     setValue(value: string) {
       input.value = value;
       syncClearBtn();
+    },
+    setExtraLocalFonts(families: readonly string[]) {
+      extraLocalFonts = [...families];
+      if (open) {
+        items = buildItems();
+        renderMenu();
+      }
     },
     isOpen: () => open,
     close: closeMenu,
@@ -764,17 +832,37 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     const fontHeading = document.createElement("div");
     fontHeading.className = "settings-section-title";
 
+    const fontHeaderActions = document.createElement("div");
+    fontHeaderActions.className = "settings-font-header-actions";
+
+    const cachedLocal = getCachedLocalFonts();
+    let detectLocalBtn: HTMLButtonElement | null = null;
+    if (isLocalFontAccessSupported()) {
+      detectLocalBtn = document.createElement("button");
+      detectLocalBtn.type = "button";
+      detectLocalBtn.className = "settings-link-btn settings-detect-fonts-btn";
+      detectLocalBtn.textContent =
+        cachedLocal.length > 0 ? `Local fonts (${cachedLocal.length})` : "Detect local fonts";
+      fontHeaderActions.appendChild(detectLocalBtn);
+    }
+
     const resetFontsBtn = document.createElement("button");
     resetFontsBtn.type = "button";
     resetFontsBtn.className = "settings-link-btn";
     resetFontsBtn.textContent = "Reset defaults";
 
-    fontHeaderRow.append(fontHeading, resetFontsBtn);
+    fontHeaderActions.appendChild(resetFontsBtn);
+    fontHeaderRow.append(fontHeading, fontHeaderActions);
 
     const fontGroupHint = document.createElement("p");
     fontGroupHint.className = "settings-hint";
     fontGroupHint.textContent =
       "Saved to .obsidian/appearance.json. Previews live as you edit; Cancel reverts.";
+
+    const localFontStatus = document.createElement("div");
+    localFontStatus.className = "sr-only";
+    localFontStatus.setAttribute("role", "status");
+    localFontStatus.setAttribute("aria-live", "polite");
 
     const fontComboboxes: FontComboboxHandle[] = [];
     const closeAllFontComboboxes = (except?: FontComboboxHandle): boolean => {
@@ -788,8 +876,14 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       return closedAny;
     };
 
-    const previewDraftFonts = () => {
+    const syncSizeMeta = () => {
       sizeBadge.textContent = `${draftFonts.baseFontSize}px`;
+      sizeInput.setAttribute("aria-valuetext", `${draftFonts.baseFontSize} pixels`);
+      sizeResetBtn.classList.toggle("is-hidden", draftFonts.baseFontSize === DEFAULT_BASE_FONT_SIZE);
+    };
+
+    const previewDraftFonts = () => {
+      syncSizeMeta();
       opts.onPreviewFonts?.(normalizeFontSettings(draftFonts));
       syncSaveButton();
     };
@@ -802,6 +896,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       placeholder: "Default (system UI)",
       defaultOptionLabel: "Default (system UI)",
       role: "interface",
+      initialLocalFonts: cachedLocal,
       onOpen: () => closeAllFontComboboxes(interfaceFontField),
       onChange: (value) => {
         draftFonts = { ...draftFonts, interfaceFontFamily: value };
@@ -817,6 +912,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       placeholder: "Default (inherits interface font)",
       defaultOptionLabel: "Default (inherits interface font)",
       role: "text",
+      initialLocalFonts: cachedLocal,
       onOpen: () => closeAllFontComboboxes(textFontField),
       onChange: (value) => {
         draftFonts = { ...draftFonts, textFontFamily: value };
@@ -832,6 +928,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       placeholder: "Default (system monospace)",
       defaultOptionLabel: "Default (system monospace)",
       role: "monospace",
+      initialLocalFonts: cachedLocal,
       onOpen: () => closeAllFontComboboxes(monoFontField),
       onChange: (value) => {
         draftFonts = { ...draftFonts, monospaceFontFamily: value };
@@ -840,6 +937,30 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     });
 
     fontComboboxes.push(interfaceFontField, textFontField, monoFontField);
+
+    if (detectLocalBtn) {
+      const btn = detectLocalBtn;
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = "Detecting…";
+        try {
+          const detected = await queryInstalledLocalFonts();
+          for (const cb of fontComboboxes) {
+            cb.setExtraLocalFonts(detected);
+          }
+          btn.textContent = detected.length > 0 ? `Local fonts (${detected.length})` : "No extra local fonts";
+          localFontStatus.textContent =
+            detected.length > 0
+              ? `Added ${detected.length} installed local fonts to font lists.`
+              : "No additional installed local fonts found.";
+        } catch {
+          btn.textContent = "Detect local fonts";
+          localFontStatus.textContent = "Local font detection was cancelled or blocked.";
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
 
     const sizeWrap = document.createElement("div");
     sizeWrap.className = "settings-font-field";
@@ -852,20 +973,33 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     sizeLabel.htmlFor = "settings-font-size";
     sizeLabel.textContent = "Font size";
 
+    const sizeControls = document.createElement("div");
+    sizeControls.className = "settings-size-controls";
+
+    const sizeResetBtn = document.createElement("button");
+    sizeResetBtn.type = "button";
+    sizeResetBtn.className = "settings-link-btn settings-size-reset is-hidden";
+    sizeResetBtn.textContent = "Reset";
+    sizeResetBtn.setAttribute("aria-label", `Reset font size to ${DEFAULT_BASE_FONT_SIZE} pixels`);
+
     const sizeBadge = document.createElement("span");
     sizeBadge.className = "settings-size-badge";
+    sizeBadge.setAttribute("aria-hidden", "true");
 
-    sizeHeader.append(sizeLabel, sizeBadge);
+    sizeControls.append(sizeResetBtn, sizeBadge);
+    sizeHeader.append(sizeLabel, sizeControls);
 
+    const sizeHintId = "settings-font-size-hint";
     const sizeInput = document.createElement("input");
     sizeInput.type = "range";
     sizeInput.id = "settings-font-size";
     sizeInput.name = "baseFontSize";
     sizeInput.className = "settings-slider";
     sizeInput.step = "1";
-    sizeInput.setAttribute("aria-label", "Font size in pixels");
+    sizeInput.setAttribute("aria-describedby", sizeHintId);
 
     const sizeHint = document.createElement("p");
+    sizeHint.id = sizeHintId;
     sizeHint.className = "settings-hint";
     sizeHint.textContent = "Font size in pixels that affects reading view and editor.";
 
@@ -873,6 +1007,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
 
     const fontPreview = document.createElement("div");
     fontPreview.className = "font-preview-card";
+    fontPreview.setAttribute("aria-hidden", "true");
     const fontPreviewText = document.createElement("span");
     fontPreviewText.className = "font-preview-sample";
     fontPreviewText.textContent = "The quick brown fox jumps over the lazy dog. ";
@@ -890,7 +1025,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       sizeInput.min = String(minBound);
       sizeInput.max = String(maxBound);
       sizeInput.value = String(draftFonts.baseFontSize);
-      sizeBadge.textContent = `${draftFonts.baseFontSize}px`;
+      syncSizeMeta();
     };
 
     sizeInput.addEventListener("input", () => {
@@ -900,6 +1035,12 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
         baseFontSize: Number.isFinite(parsed) ? parsed : DEFAULT_BASE_FONT_SIZE,
       };
       previewDraftFonts();
+    });
+    sizeResetBtn.addEventListener("click", () => {
+      draftFonts = { ...draftFonts, baseFontSize: DEFAULT_BASE_FONT_SIZE };
+      syncFontInputs();
+      previewDraftFonts();
+      sizeInput.focus();
     });
     resetFontsBtn.addEventListener("click", () => {
       closeAllFontComboboxes();
@@ -911,6 +1052,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     fontGroup.append(
       fontHeaderRow,
       fontGroupHint,
+      localFontStatus,
       interfaceFontField.wrap,
       textFontField.wrap,
       monoFontField.wrap,
