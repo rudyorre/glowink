@@ -34,7 +34,11 @@ import {
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import { vim } from "@replit/codemirror-vim";
-import { createLivePreviewExtensions } from "./livePreview";
+import {
+  createLivePreviewExtensions,
+  initialCursorAfterFrontmatter,
+  setFrontmatterCollapsedEffect,
+} from "./livePreview";
 import { parseWikilinkInner, type ParsedWikilink } from "./markdown";
 import type { FileEntry, NoteLink, ViewMode } from "./types";
 
@@ -579,9 +583,11 @@ export class NoteEditor {
   private lineNumCompartment = new Compartment();
   private livePreviewCompartment = new Compartment();
   private livePreviewExtensions: ReturnType<typeof createLivePreviewExtensions>;
+  private livePreviewEnabled: boolean;
   private suppressChange = false;
 
   constructor(private opts: NoteEditorOptions) {
+    this.livePreviewEnabled = Boolean(opts.livePreview);
     const activateLink = (docLink: DocEditorLink): void => {
       if (docLink.link.kind === "url") {
         openExternalUrl(docLink.link.url);
@@ -865,10 +871,11 @@ export class NoteEditor {
   setContent(content: string): void {
     this.suppressChange = true;
     try {
+      const anchor = this.livePreviewEnabled ? initialCursorAfterFrontmatter(content) : 0;
       this.view.dispatch({
         changes: { from: 0, to: this.view.state.doc.length, insert: content },
-        selection: { anchor: 0 },
-        effects: setActiveLinkEffect.of(null),
+        selection: { anchor },
+        effects: [setActiveLinkEffect.of(null), setFrontmatterCollapsedEffect.of(false)],
         scrollIntoView: true,
       });
     } finally {
@@ -906,11 +913,18 @@ export class NoteEditor {
   }
 
   setLivePreview(enabled: boolean): void {
+    this.livePreviewEnabled = enabled;
     this.flushTableEdits();
+    const sel = this.view.state.selection.main;
+    const anchor =
+      enabled && sel.empty && sel.anchor === 0
+        ? initialCursorAfterFrontmatter(this.view.state.doc.toString())
+        : 0;
     this.view.dispatch({
       effects: this.livePreviewCompartment.reconfigure(
         enabled ? this.livePreviewExtensions : [],
       ),
+      ...(anchor > 0 ? { selection: { anchor } } : {}),
     });
   }
 

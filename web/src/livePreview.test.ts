@@ -1,11 +1,17 @@
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createLivePreviewExtensions } from "./livePreview";
+import { NoteEditor } from "./editor";
+import {
+  createLivePreviewExtensions,
+  findFrontmatterRange,
+  initialCursorAfterFrontmatter,
+} from "./livePreview";
 
 function createLiveView(doc: string, callbacks?: {
   onWikilinkClick?: ReturnType<typeof vi.fn>;
   onExternalUrlClick?: ReturnType<typeof vi.fn>;
+  onTagClick?: ReturnType<typeof vi.fn>;
 }): { view: EditorView; host: HTMLElement } {
   const host = document.createElement("div");
   document.body.appendChild(host);
@@ -17,6 +23,7 @@ function createLiveView(doc: string, callbacks?: {
         getFiles: () => [],
         onWikilinkClick: callbacks?.onWikilinkClick ?? vi.fn(),
         onExternalUrlClick: callbacks?.onExternalUrlClick ?? vi.fn(),
+        onTagClick: callbacks?.onTagClick,
       }),
     ],
   });
@@ -111,5 +118,191 @@ describe("CodeMirror Live Preview & Interactive TableWidget", () => {
     expect(host.querySelector(".cm-lp-raw-table-line")).not.toBeNull();
 
     view.destroy();
+  });
+
+  it("renders YAML frontmatter fields and values in a collapsible Properties card with interactive chips and links", () => {
+    const doc = [
+      "---",
+      "status: active",
+      "tags: [work, project/glowink]",
+      "aliases:",
+      '  - "Glowink App"',
+      "  - Notes",
+      "published: true",
+      'parent: "[[Projects/Index|Index]]"',
+      "url: https://github.com/rudyorre/glowink",
+      "empty_field:",
+      "---",
+      "",
+      "# Note body",
+    ].join("\n");
+
+    const onTagClick = vi.fn();
+    const onWikilinkClick = vi.fn();
+    const onExternalUrlClick = vi.fn();
+    const { view, host } = createLiveView(doc, {
+      onTagClick,
+      onWikilinkClick,
+      onExternalUrlClick,
+    });
+
+    const card = host.querySelector(".cm-lp-frontmatter");
+    expect(card).not.toBeNull();
+    expect(host.querySelector(".cm-lp-fm-count")?.textContent).toBe("7 fields");
+
+    const rows = Array.from(host.querySelectorAll<HTMLElement>(".cm-lp-fm-row"));
+    expect(rows.map((r) => r.dataset.fmKey)).toEqual([
+      "status",
+      "tags",
+      "aliases",
+      "published",
+      "parent",
+      "url",
+      "empty_field",
+    ]);
+
+    // Scalar value
+    expect(
+      host.querySelector('.cm-lp-fm-row[data-fm-key="status"] .cm-lp-fm-val')?.textContent,
+    ).toBe("active");
+
+    // Clickable #tag chips
+    const tagChips = Array.from(
+      host.querySelectorAll<HTMLButtonElement>(".cm-lp-fm-chip.is-tag"),
+    );
+    expect(tagChips.map((c) => c.textContent)).toEqual(["#work", "#project/glowink"]);
+    tagChips[1].click();
+    expect(onTagClick).toHaveBeenCalledWith("project/glowink");
+    // Clicking a tag chip keeps the Properties card rendered (does not jump into raw YAML)
+    expect(host.querySelector(".cm-lp-frontmatter")).not.toBeNull();
+
+    // Block list chips
+    const aliasChips = Array.from(
+      host.querySelectorAll<HTMLElement>(
+        '.cm-lp-fm-row[data-fm-key="aliases"] .cm-lp-fm-chip',
+      ),
+    );
+    expect(aliasChips.map((c) => c.textContent)).toEqual(["Glowink App", "Notes"]);
+
+    // Boolean badge & empty placeholder
+    expect(
+      host.querySelector('.cm-lp-fm-row[data-fm-key="published"] .cm-lp-fm-bool.is-true')
+        ?.textContent,
+    ).toBe("true");
+    expect(
+      host.querySelector('.cm-lp-fm-row[data-fm-key="empty_field"] .cm-lp-fm-empty')
+        ?.textContent,
+    ).toBe("—");
+
+    // Wikilink & URL inside property values
+    const wikiBtn = host.querySelector<HTMLButtonElement>(
+      '.cm-lp-fm-row[data-fm-key="parent"] .cm-lp-fm-link',
+    )!;
+    expect(wikiBtn.textContent).toBe("Index");
+    wikiBtn.click();
+    expect(onWikilinkClick).toHaveBeenCalledWith(
+      expect.objectContaining({ target: "Projects/Index", alias: "Index" }),
+    );
+
+    const urlLink = host.querySelector<HTMLAnchorElement>(
+      '.cm-lp-fm-row[data-fm-key="url"] a.cm-lp-fm-link',
+    )!;
+    urlLink.click();
+    expect(onExternalUrlClick).toHaveBeenCalledWith("https://github.com/rudyorre/glowink");
+
+    // Collapse & expand toggle
+    const toggleBtn = host.querySelector<HTMLButtonElement>(".cm-lp-fm-toggle")!;
+    toggleBtn.click();
+    expect(host.querySelector(".cm-lp-frontmatter.is-collapsed")).not.toBeNull();
+    expect(host.querySelector(".cm-lp-fm-body")).toBeNull();
+    host.querySelector<HTMLButtonElement>(".cm-lp-fm-toggle")!.click();
+    expect(host.querySelector(".cm-lp-fm-body")).not.toBeNull();
+
+    // Clicking a property row reveals raw YAML with cursor on that field's line
+    const statusRow = host.querySelector<HTMLElement>(
+      '.cm-lp-fm-row[data-fm-key="status"]',
+    )!;
+    statusRow.click();
+    expect(host.querySelector(".cm-lp-frontmatter")).toBeNull();
+    const curLine = view.state.doc.lineAt(view.state.selection.main.head);
+    expect(curLine.text).toBe("status: active");
+
+    // Moving cursor back into body restores the Properties card
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    expect(host.querySelector(".cm-lp-frontmatter")).not.toBeNull();
+
+    view.destroy();
+  });
+
+  it("parses frontmatter edge cases and computes initial cursor offset after frontmatter", () => {
+    const doc = [
+      "---",
+      'title: "Quoted: true"',
+      'note: "a" and "b"',
+      "summary: |",
+      "  First line",
+      "  Second line",
+      "tags: alpha, beta",
+      "draft: false",
+      "...",
+      "",
+      "Body",
+    ].join("\n");
+
+    const state = EditorState.create({ doc });
+    const fm = findFrontmatterRange(state);
+    expect(fm).not.toBeNull();
+    expect(fm?.fields.map((f) => [f.key, f.value])).toEqual([
+      ["title", { kind: "scalar", value: "Quoted: true" }],
+      ["note", { kind: "scalar", value: '"a" and "b"' }],
+      ["summary", { kind: "scalar", value: "First line Second line" }],
+      ["tags", { kind: "scalar", value: "alpha, beta" }],
+      ["draft", { kind: "boolean", value: false }],
+    ]);
+
+    const afterPos = initialCursorAfterFrontmatter(doc);
+    expect(afterPos).toBe(state.doc.line(10).from);
+
+    // CRLF produces the exact same CM6 LF-normalized offset
+    expect(initialCursorAfterFrontmatter(doc.replace(/\n/g, "\r\n"))).toBe(afterPos);
+
+    // Notes without frontmatter or without a body line stay at offset 0
+    expect(initialCursorAfterFrontmatter("# Heading\nBody")).toBe(0);
+    expect(initialCursorAfterFrontmatter("---\na: 1\n---")).toBe(0);
+  });
+
+  it("shows the rendered Properties card immediately on NoteEditor.setContent in live mode and resets collapse state between notes", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const editor = new NoteEditor({
+      parent: host,
+      vimMode: false,
+      showLineNumber: false,
+      livePreview: true,
+      getFiles: () => [],
+      onChange: vi.fn(),
+      onSaveShortcut: vi.fn(),
+      onWikilinkClick: vi.fn(),
+      onImagePaste: vi.fn(),
+    });
+
+    const noteA = "---\nstatus: draft\ntags: [one]\n---\n\n# Note A";
+    editor.setContent(noteA);
+    expect(host.querySelector(".cm-lp-frontmatter")).not.toBeNull();
+    expect(host.querySelector(".cm-lp-fm-body")).not.toBeNull();
+
+    // Collapse on Note A, then load Note B — Note B should open expanded again
+    host.querySelector<HTMLButtonElement>(".cm-lp-fm-toggle")!.click();
+    expect(host.querySelector(".cm-lp-fm-body")).toBeNull();
+
+    const noteB = "---\nowner: rudy\n---\n\n# Note B";
+    editor.setContent(noteB);
+    expect(host.querySelector(".cm-lp-frontmatter")).not.toBeNull();
+    expect(host.querySelector(".cm-lp-fm-body")).not.toBeNull();
+    expect(
+      host.querySelector('.cm-lp-fm-row[data-fm-key="owner"] .cm-lp-fm-val')?.textContent,
+    ).toBe("rudy");
+
+    editor.destroy();
   });
 });
