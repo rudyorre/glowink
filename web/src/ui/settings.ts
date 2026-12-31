@@ -4,6 +4,18 @@ import {
   splitDailyNotePath,
 } from "../daily";
 import {
+  DEFAULT_BASE_FONT_SIZE,
+  DEFAULT_FONT_SETTINGS,
+  INTERFACE_FONT_SUGGESTIONS,
+  MAX_SLIDER_FONT_SIZE,
+  MIN_SLIDER_FONT_SIZE,
+  MONOSPACE_FONT_SUGGESTIONS,
+  TEXT_FONT_SUGGESTIONS,
+  fontsEqual,
+  normalizeFontSettings,
+  type FontSettings,
+} from "../fonts";
+import {
   HOTKEY_COMMANDS,
   cloneBindings,
   defaultHotkeys,
@@ -21,7 +33,7 @@ import {
   type ColorThemeId,
   type ThemeMode,
 } from "../themes";
-import type { DailyNoteConfig } from "../types";
+import type { DailyNoteConfig, VaultFontConfig } from "../types";
 import { bindVisualViewport } from "./modal";
 
 export type SettingsTabId = "general" | "appearance" | "editor" | "shortcuts";
@@ -33,6 +45,7 @@ export interface SettingsSavePayload {
   template: string;
   themeMode: ThemeMode;
   colorTheme: ColorThemeId;
+  fonts: FontSettings;
   vimMode: boolean;
   showLineNumber: boolean;
   hotkeys: ResolvedHotkeys;
@@ -43,13 +56,60 @@ export interface SettingsDialogOptions {
   activeVault: string;
   themeMode?: ThemeMode;
   colorTheme?: ColorThemeId;
+  fonts?: FontSettings;
+  vaultFonts?: VaultFontConfig[];
   vimMode: boolean;
   showLineNumber: boolean;
   hideVimOption?: boolean;
   hotkeys?: ResolvedHotkeys;
   initialTab?: SettingsTabId;
   onPreviewTheme?: (mode: ThemeMode, colorTheme: ColorThemeId) => void;
+  onPreviewFonts?: (fonts: FontSettings) => void;
   onSave: (payload: SettingsSavePayload) => Promise<void>;
+}
+
+function createFontDatalist(id: string, suggestions: readonly string[]): HTMLDataListElement {
+  const dl = document.createElement("datalist");
+  dl.id = id;
+  for (const font of suggestions) {
+    const opt = document.createElement("option");
+    opt.value = font;
+    dl.appendChild(opt);
+  }
+  return dl;
+}
+
+function createFontField(opts: {
+  id: string;
+  name: string;
+  label: string;
+  hint: string;
+  placeholder: string;
+  listId: string;
+}): { wrap: HTMLDivElement; input: HTMLInputElement } {
+  const wrap = document.createElement("div");
+  wrap.className = "settings-font-field";
+
+  const labelEl = document.createElement("label");
+  labelEl.className = "dialog-label";
+  labelEl.htmlFor = opts.id;
+  labelEl.textContent = opts.label;
+
+  const input = document.createElement("input");
+  input.type = "text";
+  input.id = opts.id;
+  input.className = "input";
+  input.name = opts.name;
+  input.placeholder = opts.placeholder;
+  input.autocomplete = "off";
+  input.setAttribute("list", opts.listId);
+
+  const hintEl = document.createElement("p");
+  hintEl.className = "settings-hint";
+  hintEl.textContent = opts.hint;
+
+  wrap.append(labelEl, input, hintEl);
+  return { wrap, input };
 }
 
 function createToggleRow(
@@ -377,7 +437,169 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
 
     renderAppearanceState();
     themeGroup.append(themeHeading, themeHint, themeGrid);
-    appearancePanel.append(modeGroup, themeGroup);
+
+    // Font settings (Obsidian appearance.json parity)
+    const getFontsForVault = (vaultName: string): FontSettings => {
+      const matched = opts.vaultFonts?.find((f) => f.vault === vaultName);
+      if (matched) return normalizeFontSettings(matched);
+      if (vaultName === initialActiveVault && opts.fonts) {
+        return normalizeFontSettings(opts.fonts);
+      }
+      return { ...DEFAULT_FONT_SETTINGS };
+    };
+
+    const initialFonts = getFontsForVault(initialActiveVault);
+    let draftFonts: FontSettings = { ...initialFonts };
+
+    const fontGroup = document.createElement("div");
+    fontGroup.className = "settings-group";
+
+    const fontHeaderRow = document.createElement("div");
+    fontHeaderRow.className = "settings-section-row";
+
+    const fontHeading = document.createElement("div");
+    fontHeading.className = "settings-section-title";
+
+    const resetFontsBtn = document.createElement("button");
+    resetFontsBtn.type = "button";
+    resetFontsBtn.className = "settings-link-btn";
+    resetFontsBtn.textContent = "Reset defaults";
+
+    fontHeaderRow.append(fontHeading, resetFontsBtn);
+
+    const fontGroupHint = document.createElement("p");
+    fontGroupHint.className = "settings-hint";
+    fontGroupHint.textContent =
+      "Saved to .obsidian/appearance.json. Previews live as you edit; Cancel reverts.";
+
+    const interfaceList = createFontDatalist("glowink-fonts-interface", INTERFACE_FONT_SUGGESTIONS);
+    const textList = createFontDatalist("glowink-fonts-text", TEXT_FONT_SUGGESTIONS);
+    const monoList = createFontDatalist("glowink-fonts-mono", MONOSPACE_FONT_SUGGESTIONS);
+
+    const interfaceFontField = createFontField({
+      id: "settings-font-interface",
+      name: "interfaceFontFamily",
+      label: "Interface font",
+      hint: "Base font for the interface. Comma-separated fallbacks supported.",
+      placeholder: "Default (system UI)",
+      listId: interfaceList.id,
+    });
+
+    const textFontField = createFontField({
+      id: "settings-font-text",
+      name: "textFontFamily",
+      label: "Text font",
+      hint: "Font for editing and reading views. Inherits interface font when blank.",
+      placeholder: "Default (inherits interface font)",
+      listId: textList.id,
+    });
+
+    const monoFontField = createFontField({
+      id: "settings-font-monospace",
+      name: "monospaceFontFamily",
+      label: "Monospace font",
+      hint: "Font for code blocks, inline code, and frontmatter.",
+      placeholder: "Default (system monospace)",
+      listId: monoList.id,
+    });
+
+    const sizeWrap = document.createElement("div");
+    sizeWrap.className = "settings-font-field";
+
+    const sizeHeader = document.createElement("div");
+    sizeHeader.className = "settings-slider-header";
+
+    const sizeLabel = document.createElement("label");
+    sizeLabel.className = "dialog-label";
+    sizeLabel.htmlFor = "settings-font-size";
+    sizeLabel.textContent = "Font size";
+
+    const sizeBadge = document.createElement("span");
+    sizeBadge.className = "settings-size-badge";
+
+    sizeHeader.append(sizeLabel, sizeBadge);
+
+    const sizeInput = document.createElement("input");
+    sizeInput.type = "range";
+    sizeInput.id = "settings-font-size";
+    sizeInput.name = "baseFontSize";
+    sizeInput.className = "settings-slider";
+    sizeInput.step = "1";
+    sizeInput.setAttribute("aria-label", "Font size in pixels");
+
+    const sizeHint = document.createElement("p");
+    sizeHint.className = "settings-hint";
+    sizeHint.textContent = "Font size in pixels that affects reading view and editor.";
+
+    sizeWrap.append(sizeHeader, sizeInput, sizeHint);
+
+    const fontPreview = document.createElement("div");
+    fontPreview.className = "font-preview-card";
+    const fontPreviewText = document.createElement("span");
+    fontPreviewText.className = "font-preview-sample";
+    fontPreviewText.textContent = "The quick brown fox jumps over the lazy dog. ";
+    const fontPreviewCode = document.createElement("code");
+    fontPreviewCode.className = "font-preview-code";
+    fontPreviewCode.textContent = "[[wikilink]]";
+    fontPreview.append(fontPreviewText, fontPreviewCode);
+
+    const syncFontInputs = () => {
+      interfaceFontField.input.value = draftFonts.interfaceFontFamily;
+      textFontField.input.value = draftFonts.textFontFamily;
+      monoFontField.input.value = draftFonts.monospaceFontFamily;
+      const minBound = Math.min(MIN_SLIDER_FONT_SIZE, draftFonts.baseFontSize);
+      const maxBound = Math.max(MAX_SLIDER_FONT_SIZE, draftFonts.baseFontSize);
+      sizeInput.min = String(minBound);
+      sizeInput.max = String(maxBound);
+      sizeInput.value = String(draftFonts.baseFontSize);
+      sizeBadge.textContent = `${draftFonts.baseFontSize}px`;
+    };
+
+    const previewDraftFonts = () => {
+      sizeBadge.textContent = `${draftFonts.baseFontSize}px`;
+      opts.onPreviewFonts?.(normalizeFontSettings(draftFonts));
+      syncSaveButton();
+    };
+
+    interfaceFontField.input.addEventListener("input", () => {
+      draftFonts = { ...draftFonts, interfaceFontFamily: interfaceFontField.input.value };
+      previewDraftFonts();
+    });
+    textFontField.input.addEventListener("input", () => {
+      draftFonts = { ...draftFonts, textFontFamily: textFontField.input.value };
+      previewDraftFonts();
+    });
+    monoFontField.input.addEventListener("input", () => {
+      draftFonts = { ...draftFonts, monospaceFontFamily: monoFontField.input.value };
+      previewDraftFonts();
+    });
+    sizeInput.addEventListener("input", () => {
+      const parsed = Number.parseInt(sizeInput.value, 10);
+      draftFonts = {
+        ...draftFonts,
+        baseFontSize: Number.isFinite(parsed) ? parsed : DEFAULT_BASE_FONT_SIZE,
+      };
+      previewDraftFonts();
+    });
+    resetFontsBtn.addEventListener("click", () => {
+      draftFonts = { ...DEFAULT_FONT_SETTINGS };
+      syncFontInputs();
+      previewDraftFonts();
+    });
+
+    fontGroup.append(
+      fontHeaderRow,
+      fontGroupHint,
+      interfaceList,
+      textList,
+      monoList,
+      interfaceFontField.wrap,
+      textFontField.wrap,
+      monoFontField.wrap,
+      sizeWrap,
+      fontPreview,
+    );
+    appearancePanel.append(modeGroup, themeGroup, fontGroup);
     tabPanels.set("appearance", appearancePanel);
 
     // --- Tab 2: Editor ---
@@ -581,6 +803,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       }
 
       if (draftThemeMode !== initialThemeMode || draftColorTheme !== initialColorTheme) return true;
+      if (!fontsEqual(draftFonts, getFontsForVault(vaultSelect.value))) return true;
       if (!opts.hideVimOption && vimToggle.input.checked !== opts.vimMode) return true;
       if (lineNumToggle.input.checked !== opts.showLineNumber) return true;
       if (!opts.hideVimOption && hotkeysChanged(initialHotkeys, draftHotkeys)) return true;
@@ -605,29 +828,36 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       syncSaveButton();
     };
 
-    const loadVaultFields = () => {
+    const loadVaultFields = (previewFonts = false) => {
       const cfg = getSelectedConfig();
       dailyHeading.textContent = `Daily Notes (${cfg.label})`;
+      fontHeading.textContent = `Font (${cfg.label})`;
       pathInput.value = combineDailyNotePath(cfg);
       templateInput.value = cfg.template;
+      draftFonts = getFontsForVault(vaultSelect.value);
+      syncFontInputs();
+      if (previewFonts) {
+        opts.onPreviewFonts?.(normalizeFontSettings(draftFonts));
+      }
       errorEl.textContent = "";
       errorEl.classList.add("is-hidden");
       updatePreview();
     };
 
-    vaultSelect.addEventListener("change", loadVaultFields);
+    vaultSelect.addEventListener("change", () => loadVaultFields(true));
     pathInput.addEventListener("input", updatePreview);
     templateInput.addEventListener("input", updatePreview);
     vimToggle.input.addEventListener("change", syncSaveButton);
     lineNumToggle.input.addEventListener("change", syncSaveButton);
     resetHotkeysBtn.addEventListener("click", syncSaveButton);
-    loadVaultFields();
+    loadVaultFields(false);
 
     const unbindViewport = bindVisualViewport(backdrop);
 
     const finish = (saved: boolean) => {
       if (!saved) {
         opts.onPreviewTheme?.(initialThemeMode, initialColorTheme);
+        opts.onPreviewFonts?.(initialFonts);
       }
       unbindViewport();
       window.removeEventListener("keydown", onKey, true);
@@ -699,6 +929,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
           template: templateInput.value.trim(),
           themeMode: draftThemeMode,
           colorTheme: draftColorTheme,
+          fonts: normalizeFontSettings(draftFonts),
           vimMode: opts.hideVimOption ? opts.vimMode : vimToggle.input.checked,
           showLineNumber: lineNumToggle.input.checked,
           hotkeys: draftHotkeys,

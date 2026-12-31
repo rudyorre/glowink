@@ -84,7 +84,8 @@
   max-width: 760px;
   margin: 0 auto;
   line-height: 1.7;
-  font-size: 15px;
+  font-family: var(--font-text);
+  font-size: var(--font-text-size);
   color: var(--text-primary);
   word-wrap: break-word;
 }
@@ -204,7 +205,7 @@
   background: transparent;
   color: var(--text-primary);
   padding: 0;
-  font-size: 13px;
+  font-size: 0.875em;
 }
 
 .markdown-preview blockquote {
@@ -272,7 +273,7 @@
   width: 100%;
   max-width: 100%;
   margin: 1.1em 0;
-  font-size: 13.5px;
+  font-size: 0.9em;
 }
 
 .markdown-preview th,
@@ -444,14 +445,19 @@ details.callout > summary.callout-title {
   margin-bottom: 0;
 }
 
-/* --- CodeMirror 6 Live Preview Typography & Decorations --- */
+/* --- CodeMirror 6 Live Preview & Source Typography --- */
+.cm-editor .cm-mono-line {
+  font-family: var(--font-monospace);
+  font-size: 0.875em;
+}
+
 .cm-editor.cm-live-preview {
-  font-family: var(--font-sans);
-  font-size: 15px;
+  font-family: var(--font-text);
+  font-size: var(--font-text-size);
 }
 
 .cm-editor.cm-live-preview .cm-scroller {
-  font-family: var(--font-sans);
+  font-family: var(--font-text);
   line-height: 1.72;
 }
 
@@ -528,8 +534,8 @@ details.callout > summary.callout-title {
 }
 
 .cm-editor.cm-live-preview .cm-lp-codeblock {
-  font-family: var(--font-mono);
-  font-size: 13px;
+  font-family: var(--font-monospace);
+  font-size: 0.875em;
   line-height: 1.55;
   background: var(--bg-code);
   padding-left: 12px;
@@ -537,8 +543,8 @@ details.callout > summary.callout-title {
 }
 
 .cm-editor.cm-live-preview .cm-lp-raw-table-line {
-  font-family: var(--font-mono);
-  font-size: 13px;
+  font-family: var(--font-monospace);
+  font-size: 0.875em;
   background: var(--bg-code);
 }
 
@@ -899,7 +905,7 @@ details.callout > summary.callout-title {
   border-radius: 10px;
   background: var(--bg-canvas);
   overflow: hidden;
-  font-family: var(--font-sans);
+  font-family: var(--font-text);
 }
 
 .cm-table-toolbar {
@@ -909,6 +915,7 @@ details.callout > summary.callout-title {
   padding: 5px 8px;
   background: var(--bg-sidebar);
   border-bottom: 1px solid var(--border-subtle);
+  font-family: var(--font-interface);
 }
 
 .cm-table-btn {
@@ -942,7 +949,7 @@ details.callout > summary.callout-title {
 .cm-table-grid {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13.5px;
+  font-size: 0.9em;
   line-height: 1.5;
 }
 

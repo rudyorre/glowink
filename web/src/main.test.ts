@@ -281,6 +281,136 @@ describe("Modal focus restoration", () => {
     expect(document.documentElement.style.getPropertyValue("--accent")).toBe("");
   });
 
+  it("applies Obsidian font config from /api/config and saves changes via PUT /api/fonts", async () => {
+    window.history.replaceState({}, "", "/?note=README.md");
+    vi.spyOn(api, "getAuthStatus").mockResolvedValue({
+      authenticated: true,
+      authRequired: false,
+      user: null,
+      methods: { google: false, pin: false, cloudflare: false },
+    });
+    vi.spyOn(api, "getConfig").mockResolvedValue({
+      vaultName: "vault",
+      vimMode: false,
+      showLineNumber: true,
+      alwaysUpdateLinks: true,
+      accentColor: "#de38ff",
+      theme: "light",
+      interfaceFontFamily: "Source Code Pro",
+      textFontFamily: "",
+      monospaceFontFamily: "",
+      baseFontSize: 18,
+      fonts: [
+        {
+          vault: "",
+          interfaceFontFamily: "Source Code Pro",
+          textFontFamily: "",
+          monospaceFontFamily: "",
+          baseFontSize: 18,
+        },
+      ],
+      gitEnabled: false,
+      dailyNotes: [
+        {
+          vault: "",
+          label: "vault",
+          enabled: true,
+          folder: "",
+          format: "YYYY-MM-DD",
+          template: "",
+          hasCustomConfig: false,
+        },
+      ],
+    });
+    vi.spyOn(api, "getTree").mockResolvedValue({
+      root: [{ name: "README.md", path: "README.md", type: "file" }],
+      noteCount: 1,
+      indexedAt: "2026-01-01T00:00:00Z",
+    });
+    vi.spyOn(api, "listFiles").mockResolvedValue({
+      files: [{ path: "README.md", name: "README.md", basename: "README", aliases: [], mtime: "" }],
+    });
+    vi.spyOn(api, "getNote").mockResolvedValue({
+      path: "README.md",
+      name: "README.md",
+      content: "# Hello\n",
+      etag: "etag-1",
+      mtime: "2026-01-01T00:00:00Z",
+      size: 8,
+      frontmatter: {},
+      headings: [],
+      links: [],
+      backlinks: [],
+      tags: [],
+      isExcalidraw: false,
+    });
+    const saveFontsSpy = vi.spyOn(api, "saveFonts").mockResolvedValue({
+      config: {
+        vault: "",
+        interfaceFontFamily: "Source Code Pro",
+        textFontFamily: "Inter",
+        monospaceFontFamily: "JetBrains Mono",
+        baseFontSize: 17,
+      },
+      fonts: [
+        {
+          vault: "",
+          interfaceFontFamily: "Source Code Pro",
+          textFontFamily: "Inter",
+          monospaceFontFamily: "JetBrains Mono",
+          baseFontSize: 17,
+        },
+      ],
+    });
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    app = new VaultApp(root);
+    await app.start();
+
+    expect(document.documentElement.style.getPropertyValue("--font-interface")).toBe(
+      `"Source Code Pro", var(--font-default)`,
+    );
+    expect(document.documentElement.style.getPropertyValue("--font-text")).toBe("");
+    expect(document.documentElement.style.getPropertyValue("--font-text-size")).toBe("18px");
+
+    // Open Settings, update fonts, and Save
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", code: "Comma", altKey: true, bubbles: true }));
+    const textInput = document.querySelector<HTMLInputElement>('input[name="textFontFamily"]')!;
+    const monoInput = document.querySelector<HTMLInputElement>('input[name="monospaceFontFamily"]')!;
+    const sizeInput = document.querySelector<HTMLInputElement>('input[name="baseFontSize"]')!;
+    textInput.value = "Inter";
+    textInput.dispatchEvent(new Event("input"));
+    monoInput.value = "JetBrains Mono";
+    monoInput.dispatchEvent(new Event("input"));
+    sizeInput.value = "17";
+    sizeInput.dispatchEvent(new Event("input"));
+
+    document.querySelector<HTMLFormElement>(".settings-form")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await vi.waitFor(() => expect(document.querySelector(".settings-modal")).toBeNull());
+
+    expect(saveFontsSpy).toHaveBeenCalledWith({
+      vault: "",
+      interfaceFontFamily: "Source Code Pro",
+      textFontFamily: "Inter",
+      monospaceFontFamily: "JetBrains Mono",
+      baseFontSize: 17,
+    });
+    expect(document.documentElement.style.getPropertyValue("--font-text")).toBe(
+      `"Inter", var(--font-interface)`,
+    );
+    expect(document.documentElement.style.getPropertyValue("--font-monospace")).toBe(
+      `"JetBrains Mono", var(--font-monospace-default)`,
+    );
+    expect(document.documentElement.style.getPropertyValue("--font-text-size")).toBe("17px");
+
+    // Clean up inline styles so subsequent tests start fresh
+    document.documentElement.removeAttribute("style");
+    document.getElementById("glowink-webfonts")?.remove();
+  });
+
   it("shows the home screen with version, recent notes, and changelog when opened without ?note=", async () => {
     window.localStorage.setItem("glowink.lastNote", "README.md");
     const mounted = await mountTestApp({ note: undefined });

@@ -59,6 +59,19 @@ Reads `.obsidian/app.json`, `.obsidian/appearance.json`, `.obsidian/daily-notes.
   "alwaysUpdateLinks": true,
   "accentColor": "#de38ff",
   "theme": "light",
+  "interfaceFontFamily": "Source Code Pro",
+  "textFontFamily": "",
+  "monospaceFontFamily": "",
+  "baseFontSize": 16,
+  "fonts": [
+    {
+      "vault": "",
+      "interfaceFontFamily": "Source Code Pro",
+      "textFontFamily": "",
+      "monospaceFontFamily": "",
+      "baseFontSize": 16
+    }
+  ],
   "gitEnabled": true,
   "version": "v0.2.0",
   "repoUrl": "https://github.com/rudyorre/glowink",
@@ -78,6 +91,11 @@ Reads `.obsidian/app.json`, `.obsidian/appearance.json`, `.obsidian/daily-notes.
   ]
 }
 ```
+
+### `PUT /api/fonts`
+Validates and atomically updates Obsidian's font keys (`interfaceFontFamily`, `textFontFamily`, `monospaceFontFamily`, `baseFontSize`) in `<vault>/.obsidian/appearance.json` (root vault `""` or any discovered nested sub-vault), preserving all unknown keys and CRLF line endings. Empty font strings and default `baseFontSize` (`16`) omit their keys cleanly.
+- Body: `{ "vault": "", "interfaceFontFamily": "Source Code Pro", "textFontFamily": "", "monospaceFontFamily": "JetBrains Mono", "baseFontSize": 16 }`
+- `200`: `{ "config": { ... }, "fonts": [ ... ] }`
 
 ### `PUT /api/hotkeys`
 Validates and atomically updates `.obsidian/glowink-hotkeys.json` using Obsidian's `hotkeys.json` schema (`null` removes an override key; `[]` explicitly unbinds a command).

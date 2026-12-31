@@ -302,4 +302,143 @@ describe("Quick Switcher modal", () => {
       }),
     );
   });
+
+  it("live-previews font settings, supports Reset defaults & per-vault switching, reverts on Cancel, and persists on Save", async () => {
+    const onPreviewFonts = vi.fn();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const baseOpts = {
+      activeVault: "",
+      vimMode: true,
+      showLineNumber: true,
+      initialTab: "appearance" as const,
+      fonts: {
+        interfaceFontFamily: "Source Code Pro",
+        textFontFamily: "",
+        monospaceFontFamily: "",
+        baseFontSize: 16,
+      },
+      vaultFonts: [
+        {
+          vault: "",
+          interfaceFontFamily: "Source Code Pro",
+          textFontFamily: "",
+          monospaceFontFamily: "",
+          baseFontSize: 16,
+        },
+        {
+          vault: "Work",
+          interfaceFontFamily: "",
+          textFontFamily: "Lora",
+          monospaceFontFamily: "JetBrains Mono",
+          baseFontSize: 18,
+        },
+      ],
+      configs: [
+        {
+          vault: "",
+          label: "vault",
+          enabled: true,
+          folder: "",
+          format: "YYYY-MM-DD",
+          template: "",
+          hasCustomConfig: false,
+        },
+        {
+          vault: "Work",
+          label: "Work",
+          enabled: true,
+          folder: "Daily",
+          format: "YYYY-MM-DD",
+          template: "",
+          hasCustomConfig: true,
+        },
+      ],
+      onPreviewFonts,
+      onSave,
+    };
+
+    // Edit fonts, preview live, then Cancel -> reverts to initial fonts
+    const cancelPromise = openSettingsDialog(baseOpts);
+    const ifaceInput = document.querySelector<HTMLInputElement>('input[name="interfaceFontFamily"]')!;
+    const textInput = document.querySelector<HTMLInputElement>('input[name="textFontFamily"]')!;
+    const monoInput = document.querySelector<HTMLInputElement>('input[name="monospaceFontFamily"]')!;
+    const sizeInput = document.querySelector<HTMLInputElement>('input[name="baseFontSize"]')!;
+    const sizeBadge = document.querySelector<HTMLElement>(".settings-size-badge")!;
+    const saveBtn = document.querySelector<HTMLButtonElement>('.settings-actions button[type="submit"]')!;
+
+    expect(ifaceInput.value).toBe("Source Code Pro");
+    expect(textInput.value).toBe("");
+    expect(sizeInput.value).toBe("16");
+    expect(sizeBadge.textContent).toBe("16px");
+    expect(saveBtn.disabled).toBe(true);
+
+    textInput.value = "Inter";
+    textInput.dispatchEvent(new Event("input"));
+    sizeInput.value = "20";
+    sizeInput.dispatchEvent(new Event("input"));
+
+    expect(sizeBadge.textContent).toBe("20px");
+    expect(saveBtn.disabled).toBe(false);
+    expect(onPreviewFonts).toHaveBeenLastCalledWith({
+      interfaceFontFamily: "Source Code Pro",
+      textFontFamily: "Inter",
+      monospaceFontFamily: "",
+      baseFontSize: 20,
+    });
+
+    // Switching active vault loads Work's fonts and previews them
+    const vaultSelect = document.querySelector<HTMLSelectElement>('select[name="activeVault"]')!;
+    vaultSelect.value = "Work";
+    vaultSelect.dispatchEvent(new Event("change"));
+    expect(ifaceInput.value).toBe("");
+    expect(textInput.value).toBe("Lora");
+    expect(monoInput.value).toBe("JetBrains Mono");
+    expect(sizeInput.value).toBe("18");
+
+    // Cancel reverts to initial root fonts
+    document.querySelector<HTMLButtonElement>(".settings-actions .btn-secondary")!.click();
+    await expect(cancelPromise).resolves.toBe(false);
+    expect(onPreviewFonts).toHaveBeenLastCalledWith({
+      interfaceFontFamily: "Source Code Pro",
+      textFontFamily: "",
+      monospaceFontFamily: "",
+      baseFontSize: 16,
+    });
+
+    // Re-open, edit fonts, Reset defaults, then Save
+    onPreviewFonts.mockClear();
+    const savePromise = openSettingsDialog(baseOpts);
+    const resetBtn = Array.from(document.querySelectorAll<HTMLButtonElement>(".settings-link-btn")).find(
+      (btn) => btn.closest(".settings-panel")?.querySelector('input[name="interfaceFontFamily"]'),
+    )!;
+    resetBtn.click();
+    expect(onPreviewFonts).toHaveBeenLastCalledWith({
+      interfaceFontFamily: "",
+      textFontFamily: "",
+      monospaceFontFamily: "",
+      baseFontSize: 16,
+    });
+
+    const monoInput2 = document.querySelector<HTMLInputElement>('input[name="monospaceFontFamily"]')!;
+    monoInput2.value = "Fira Code";
+    monoInput2.dispatchEvent(new Event("input"));
+    const sizeInput2 = document.querySelector<HTMLInputElement>('input[name="baseFontSize"]')!;
+    sizeInput2.value = "17";
+    sizeInput2.dispatchEvent(new Event("input"));
+
+    document.querySelector<HTMLFormElement>(".settings-form")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await expect(savePromise).resolves.toBe(true);
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fonts: {
+          interfaceFontFamily: "",
+          textFontFamily: "",
+          monospaceFontFamily: "Fira Code",
+          baseFontSize: 17,
+        },
+      }),
+    );
+  });
 });

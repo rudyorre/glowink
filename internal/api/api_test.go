@@ -338,3 +338,72 @@ func TestAPIDailyNoteSubvaultAware(t *testing.T) {
 		t.Fatalf("unknown vault = %d, want 404", rr.Code)
 	}
 }
+
+func TestAPIFontConfig(t *testing.T) {
+	srv, dir := setupTestServer(t, "")
+	_ = os.MkdirAll(filepath.Join(dir, "Projects/.obsidian"), 0o755)
+	_ = os.WriteFile(
+		filepath.Join(dir, "Projects/.obsidian/appearance.json"),
+		[]byte(`{"accentColor":"#123456","textFontFamily":"Source Code Pro","baseFontSize":18}`),
+		0o644,
+	)
+
+	do := func(method, target, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1:8087"+target, strings.NewReader(body))
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// GET /api/config exposes root & sub-vault font settings
+	rr := do(http.MethodGet, "/api/config", "")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/config = %d", rr.Code)
+	}
+	var cfgResp struct {
+		BaseFontSize int                `json:"baseFontSize"`
+		Fonts        []vault.FontConfig `json:"fonts"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &cfgResp); err != nil {
+		t.Fatalf("decode /api/config: %v", err)
+	}
+	if cfgResp.BaseFontSize != 16 || len(cfgResp.Fonts) != 2 {
+		t.Fatalf("unexpected /api/config fonts: %+v", cfgResp)
+	}
+	if cfgResp.Fonts[1].Vault != "Projects" || cfgResp.Fonts[1].TextFontFamily != "Source Code Pro" || cfgResp.Fonts[1].BaseFontSize != 18 {
+		t.Fatalf("unexpected Projects font config: %+v", cfgResp.Fonts[1])
+	}
+
+	// PUT /api/fonts updates root .obsidian/appearance.json while preserving existing keys
+	rr = do(http.MethodPut, "/api/fonts", `{"vault":"","interfaceFontFamily":"Source Code Pro","textFontFamily":"Inter","monospaceFontFamily":"JetBrains Mono","baseFontSize":17}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PUT /api/fonts = %d %s", rr.Code, rr.Body.String())
+	}
+	var putResp struct {
+		Config vault.FontConfig   `json:"config"`
+		Fonts  []vault.FontConfig `json:"fonts"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &putResp); err != nil {
+		t.Fatalf("decode PUT /api/fonts: %v", err)
+	}
+	if putResp.Config.InterfaceFontFamily != "Source Code Pro" || putResp.Config.TextFontFamily != "Inter" || putResp.Config.MonospaceFontFamily != "JetBrains Mono" || putResp.Config.BaseFontSize != 17 {
+		t.Fatalf("unexpected PUT /api/fonts response: %+v", putResp)
+	}
+
+	// Existing appearance.json keys (accentColor, theme) remain intact
+	rr = do(http.MethodGet, "/api/config", "")
+	if !strings.Contains(rr.Body.String(), `"accentColor":"#de38ff"`) || !strings.Contains(rr.Body.String(), `"interfaceFontFamily":"Source Code Pro"`) {
+		t.Fatalf("GET /api/config after PUT /api/fonts = %s", rr.Body.String())
+	}
+
+	// Validation: invalid font chars & out-of-range size -> 400; unknown vault -> 404
+	if rr := do(http.MethodPut, "/api/fonts", `{"vault":"","interfaceFontFamily":"Inter; }","baseFontSize":16}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("invalid font family = %d, want 400", rr.Code)
+	}
+	if rr := do(http.MethodPut, "/api/fonts", `{"vault":"","baseFontSize":99}`); rr.Code != http.StatusBadRequest {
+		t.Fatalf("invalid baseFontSize = %d, want 400", rr.Code)
+	}
+	if rr := do(http.MethodPut, "/api/fonts", `{"vault":"Missing","baseFontSize":16}`); rr.Code != http.StatusNotFound {
+		t.Fatalf("unknown vault = %d, want 404", rr.Code)
+	}
+}

@@ -16,6 +16,7 @@ import type {
   RenameResponse,
   ResolveResponse,
   SaveDailyNoteConfigResponse,
+  SaveFontsResponse,
   SaveHotkeysResponse,
   SaveNoteResponse,
   SearchResponse,
@@ -118,6 +119,16 @@ export const api = {
 
   getConfig(): Promise<VaultConfig> {
     return request<VaultConfig>("/api/config");
+  },
+
+  saveFonts(opts: {
+    vault: string;
+    interfaceFontFamily: string;
+    textFontFamily: string;
+    monospaceFontFamily: string;
+    baseFontSize: number;
+  }): Promise<SaveFontsResponse> {
+    return request<SaveFontsResponse>("/api/fonts", jsonInit("PUT", opts));
   },
 
   saveHotkeys(hotkeys: HotkeysMap): Promise<SaveHotkeysResponse> {

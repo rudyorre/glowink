@@ -10,6 +10,13 @@ import {
 } from "./daily";
 import { NoteEditor, resolveInitialVimMode, resolveViewMode } from "./editor";
 import {
+  DEFAULT_FONT_SETTINGS,
+  applyFontSettings,
+  fontsEqual,
+  resolveVaultFonts,
+  type FontSettings,
+} from "./fonts";
+import {
   buildHotkeysPayload,
   defaultHotkeys,
   detectMacPlatform,
@@ -190,6 +197,7 @@ export class VaultApp {
 
   private theme: ThemeMode = "light";
   private colorTheme: ColorThemeId = DEFAULT_COLOR_THEME;
+  private fonts: FontSettings = { ...DEFAULT_FONT_SETTINGS };
   private vimMode = true;
   private showLineNumber = true;
   private viewMode: ViewMode = "live";
@@ -359,6 +367,7 @@ export class VaultApp {
           : "light";
     this.colorTheme = resolveColorTheme(window.localStorage.getItem(STORAGE_COLOR_THEME));
     this.applyTheme(this.theme, this.colorTheme);
+    this.applyFonts(this.getActiveFontSettings());
 
     const storedVim = window.localStorage.getItem(STORAGE_VIM);
     this.vimMode = resolveInitialVimMode(this.config.vimMode, storedVim, isMobileDevice());
@@ -730,6 +739,16 @@ export class VaultApp {
     this.theme = theme;
     this.colorTheme = colorTheme;
     applyThemeAttributes(theme, colorTheme);
+    this.graphView?.refreshTheme();
+  }
+
+  private getActiveFontSettings(vaultName: string = this.activeVault): FontSettings {
+    return resolveVaultFonts(this.config, vaultName);
+  }
+
+  private applyFonts(fonts: FontSettings): void {
+    this.fonts = fonts;
+    applyFontSettings(fonts);
     this.graphView?.refreshTheme();
   }
 
@@ -1834,7 +1853,17 @@ export class VaultApp {
       const res = await api.gitPull();
       showToast(res.output?.trim() ? `Pull: ${res.output.trim().split("\n")[0]}` : "Git pull complete", "success");
       this.preview.invalidateEmbedCache();
-      await Promise.all([this.refreshVaultData(), this.refreshGitStatus()]);
+      await Promise.all([
+        this.refreshVaultData(),
+        this.refreshGitStatus(),
+        api
+          .getConfig()
+          .then((cfg) => {
+            this.config = cfg;
+            this.applyFonts(this.getActiveFontSettings());
+          })
+          .catch(() => {}),
+      ]);
 
       // If active note has no local unsaved changes, reload it so pulled changes appear cleanly
       if (this.currentNote && this.saveState === "saved") {
@@ -1906,6 +1935,7 @@ export class VaultApp {
 
   private applyVaultScope(): void {
     this.sidebar.setTree(scopeTreeToVault(this.tree, this.activeVault), this.activeVault);
+    this.applyFonts(this.getActiveFontSettings());
     this.updateDocumentTitle();
     this.updateDailyButtonTooltip();
     if (this.graphOpen) {
@@ -1947,6 +1977,8 @@ export class VaultApp {
         activeVault: this.activeVault,
         themeMode: this.theme,
         colorTheme: this.colorTheme,
+        fonts: this.fonts,
+        vaultFonts: this.config.fonts,
         vimMode: this.vimMode,
         showLineNumber: this.showLineNumber,
         hideVimOption: isMobileDevice(),
@@ -1954,6 +1986,10 @@ export class VaultApp {
         initialTab,
         onPreviewTheme: (mode, color) => {
           applyThemeAttributes(mode, color);
+          this.graphView?.refreshTheme();
+        },
+        onPreviewFonts: (fonts) => {
+          applyFontSettings(fonts);
           this.graphView?.refreshTheme();
         },
         onSave: async (payload) => {
@@ -1976,6 +2012,26 @@ export class VaultApp {
               template: normTemplate,
             });
             this.config.dailyNotes = res.dailyNotes;
+            void this.refreshGitStatus();
+          }
+
+          const existingFonts = this.getActiveFontSettings(payload.activeVault);
+          const fontsChanged = !fontsEqual(existingFonts, payload.fonts);
+          if (fontsChanged) {
+            const res = await api.saveFonts({
+              vault: payload.activeVault,
+              interfaceFontFamily: payload.fonts.interfaceFontFamily,
+              textFontFamily: payload.fonts.textFontFamily,
+              monospaceFontFamily: payload.fonts.monospaceFontFamily,
+              baseFontSize: payload.fonts.baseFontSize,
+            });
+            this.config.fonts = res.fonts;
+            if (payload.activeVault === "") {
+              this.config.interfaceFontFamily = res.config.interfaceFontFamily;
+              this.config.textFontFamily = res.config.textFontFamily;
+              this.config.monospaceFontFamily = res.config.monospaceFontFamily;
+              this.config.baseFontSize = res.config.baseFontSize;
+            }
             void this.refreshGitStatus();
           }
 
@@ -2034,7 +2090,7 @@ export class VaultApp {
           }
           this.applyVaultScope();
 
-          if (dailyChanged || themeChanged || vimChanged || lineNumChanged || shortcutsChanged) {
+          if (dailyChanged || fontsChanged || themeChanged || vimChanged || lineNumChanged || shortcutsChanged) {
             showToast("Settings saved", "success");
           } else if (prevVault !== this.activeVault) {
             const label = this.getActiveVaultConfig().label;
@@ -2117,6 +2173,13 @@ export class VaultApp {
         subtitle: "Pick a color theme & light/dark mode",
         keywords: "theme color appearance dark light nord catppuccin obsidian solarized forest glowink",
         icon: this.theme === "dark" ? icons.sun : icons.moon,
+        onSelect: () => void this.openSettings("appearance"),
+      },
+      {
+        title: "Change Fonts",
+        subtitle: "Configure interface, text, monospace fonts & size",
+        keywords: "font fonts typography text size monospace interface appearance source code pro inter",
+        icon: icons.edit,
         onSelect: () => void this.openSettings("appearance"),
       },
       {

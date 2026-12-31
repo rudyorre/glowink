@@ -50,6 +50,15 @@ var templateTokenRe = regexp.MustCompile(`\{\{\s*(title|date|time)(?::([^}]*))?\
 // (directories containing an .obsidian/ folder). Root is always listed first, followed by
 // sub-vaults in case-insensitive path order.
 func (v *Vault) DailyNoteConfigs() []DailyNoteConfig {
+	prefixes := v.discoverVaultPrefixes()
+	configs := make([]DailyNoteConfig, 0, len(prefixes))
+	for _, prefix := range prefixes {
+		configs = append(configs, v.readDailyNoteConfig(prefix))
+	}
+	return configs
+}
+
+func (v *Vault) discoverVaultPrefixes() []string {
 	subvaults := map[string]struct{}{"": {}}
 
 	_ = fs.WalkDir(v.root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
@@ -87,12 +96,7 @@ func (v *Vault) DailyNoteConfigs() []DailyNoteConfig {
 		}
 		return strings.ToLower(prefixes[i]) < strings.ToLower(prefixes[j])
 	})
-
-	configs := make([]DailyNoteConfig, 0, len(prefixes))
-	for _, prefix := range prefixes {
-		configs = append(configs, v.readDailyNoteConfig(prefix))
-	}
-	return configs
+	return prefixes
 }
 
 func (v *Vault) readDailyNoteConfig(prefix string) DailyNoteConfig {
