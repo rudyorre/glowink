@@ -1,5 +1,10 @@
 import { api, assetUrl } from "../api";
-import { isImagePath, isPdfPath, renderMarkdown, type LinkResolution } from "../markdown";
+import {
+  createWikilinkResolver,
+  isImagePath,
+  isPdfPath,
+  renderMarkdown,
+} from "../markdown";
 import type { FileEntry, NoteLink } from "../types";
 
 export interface PreviewPaneOptions {
@@ -77,6 +82,7 @@ export class PreviewPane {
     notePath: string,
     knownFiles: FileEntry[],
     noteLinks: NoteLink[],
+    assetPaths: string[] = [],
   ): void {
     this.currentNotePath = notePath;
     const epoch = ++this.renderEpoch;
@@ -86,9 +92,9 @@ export class PreviewPane {
       return;
     }
 
-    const resolveLink = this.buildSyncResolver(notePath, knownFiles, noteLinks);
+    const resolveLink = createWikilinkResolver(notePath, knownFiles, noteLinks, assetPaths);
     this.contentEl.innerHTML = renderMarkdown(markdown, { resolveLink });
-    void this.hydrateEmbeds(epoch, notePath, knownFiles);
+    void this.hydrateEmbeds(epoch, notePath, knownFiles, assetPaths);
   }
 
   scrollToHeading(headingText: string): void {
@@ -104,67 +110,11 @@ export class PreviewPane {
     }
   }
 
-  private buildSyncResolver(
-    currentPath: string,
-    files: FileEntry[],
-    links: NoteLink[],
-  ): (target: string, isEmbed: boolean) => LinkResolution {
-    const linkMap = new Map<string, string>();
-    for (const l of links) {
-      if (l.target && l.resolvedPath) {
-        linkMap.set(l.target.toLowerCase(), l.resolvedPath);
-      }
-    }
-
-    const byPath = new Map<string, string>();
-    const byBasename = new Map<string, string>();
-    for (const f of files) {
-      byPath.set(f.path.toLowerCase(), f.path);
-      byPath.set(f.path.replace(/\.md$/i, "").toLowerCase(), f.path);
-      const baseKey = f.basename.toLowerCase();
-      if (!byBasename.has(baseKey)) {
-        byBasename.set(baseKey, f.path);
-      }
-    }
-
-    const currentDir = currentPath.includes("/")
-      ? currentPath.slice(0, currentPath.lastIndexOf("/"))
-      : "";
-
-    return (target: string): LinkResolution => {
-      const clean = target.trim();
-      if (!clean) return { resolved: false };
-      const lower = clean.toLowerCase();
-
-      const fromLinks = linkMap.get(lower);
-      if (fromLinks) return { resolved: true, path: fromLinks };
-
-      // Exact path or path + .md
-      const direct = byPath.get(lower) ?? byPath.get(`${lower}.md`);
-      if (direct) return { resolved: true, path: direct };
-
-      // Relative to current folder (or ancestor folders for nested sub-vaults like Projects/)
-      if (currentDir) {
-        const parts = currentDir.split("/");
-        for (let i = parts.length; i >= 1; i--) {
-          const prefix = parts.slice(0, i).join("/").toLowerCase();
-          const rel = byPath.get(`${prefix}/${lower}`) ?? byPath.get(`${prefix}/${lower}.md`);
-          if (rel) return { resolved: true, path: rel };
-        }
-      }
-
-      // Shortest-path basename match (including foo.excalidraw -> foo.excalidraw.md)
-      const byBase = byBasename.get(lower);
-      if (byBase) return { resolved: true, path: byBase };
-
-      return { resolved: false };
-    };
-  }
-
   private async hydrateEmbeds(
     epoch: number,
     notePath: string,
     knownFiles: FileEntry[],
+    assetPaths: string[] = [],
   ): Promise<void> {
     // 1. Resolve unresolved media embeds (images / PDFs)
     const pendingMedia = Array.from(
@@ -280,10 +230,11 @@ export class PreviewPane {
             return;
           }
 
-          const resolveNested = this.buildSyncResolver(
+          const resolveNested = createWikilinkResolver(
             resolvedPath,
             knownFiles,
             embeddedNote.links ?? [],
+            assetPaths,
           );
           const html = renderMarkdown(embeddedNote.content, { resolveLink: resolveNested });
           this.embedCache.set(resolvedPath, {

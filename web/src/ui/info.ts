@@ -163,7 +163,7 @@ export class InfoDrawer {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = `outgoing-item${l.resolvedPath ? "" : " is-unresolved"}`;
-        btn.title = l.resolvedPath || `Unresolved: ${l.target}`;
+        btn.title = l.resolvedPath || `${l.target} — not created yet (click to create)`;
         btn.addEventListener("click", () =>
           this.cb.onNavigateWikilink(l.target, l.heading, l.resolvedPath),
         );

@@ -1,14 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { assetUrl, noteQueryUrl } from "./api";
 import {
+  buildLinkTooltip,
   findLinkAtPos,
   findWikilinkAtPos,
   isSafeExternalUrl,
+  NoteEditor,
   resolveInitialVimMode,
   resolveViewMode,
 } from "./editor";
+import type { FileEntry } from "./types";
 
 describe("Editor & URL helpers", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
   it("extracts [[wikilink]] and ![[embed]] under cursor for Mod+Click", () => {
     const line = "Check [[Projects/Architecture Design#Flow|Flow]] and ![[Drawing.excalidraw | center]].";
 
@@ -136,5 +143,99 @@ describe("Editor & URL helpers", () => {
     expect(resolveViewMode("reading")).toBe("reading");
     expect(resolveViewMode("preview")).toBe("reading");
     expect(resolveViewMode("bogus")).toBe("live");
+  });
+
+  it("switches between Live Preview and Source Mode wikilink styling and refreshes on NoteEditor.refreshLinks()", () => {
+    let files: FileEntry[] = [
+      { path: "Alpha.md", name: "Alpha.md", basename: "Alpha", aliases: [], mtime: "" },
+    ];
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+
+    const editor = new NoteEditor({
+      parent: host,
+      vimMode: false,
+      showLineNumber: false,
+      livePreview: false,
+      getFiles: () => files,
+      getCurrentNotePath: () => "Home.md",
+      onChange: vi.fn(),
+      onSaveShortcut: vi.fn(),
+      onWikilinkClick: vi.fn(),
+      onImagePaste: vi.fn(),
+    });
+
+    editor.setContent("[[Alpha]] and [[Beta]]\nBottom");
+
+    // Source mode shows .cm-wikilink with unresolved state on Beta
+    const srcMarks = Array.from(host.querySelectorAll<HTMLElement>(".cm-wikilink"));
+    expect(srcMarks.map((m) => [m.textContent, m.classList.contains("is-unresolved")])).toEqual([
+      ["Alpha", false],
+      ["Beta", true],
+    ]);
+
+    // Switching to Live Preview renders .cm-lp-link with unresolved state on Beta
+    editor.setLivePreview(true);
+    editor.scrollToLine(2);
+    const lpMarks = Array.from(host.querySelectorAll<HTMLElement>(".cm-lp-link"));
+    expect(lpMarks.map((m) => [m.textContent, m.classList.contains("is-unresolved")])).toEqual([
+      ["Alpha", false],
+      ["Beta", true],
+    ]);
+
+    // Creating Beta.md and calling refreshLinks() flips Beta to resolved live
+    files = [...files, { path: "Beta.md", name: "Beta.md", basename: "Beta", aliases: [], mtime: "" }];
+    editor.refreshLinks();
+    const updated = Array.from(host.querySelectorAll<HTMLElement>(".cm-lp-link"));
+    expect(updated.map((m) => [m.textContent, m.classList.contains("is-unresolved")])).toEqual([
+      ["Alpha", false],
+      ["Beta", false],
+    ]);
+
+    editor.destroy();
+  });
+
+  it("renders 'Open' tooltip for existing notes and 'Create' unresolved tooltip for missing notes", () => {
+    const resolvedTooltip = buildLinkTooltip(
+      {
+        from: 0,
+        to: 9,
+        link: {
+          kind: "wikilink",
+          from: 0,
+          to: 9,
+          wikilink: { embed: false, target: "Alpha", heading: "", alias: "", raw: "[[Alpha]]" },
+        },
+      },
+      () => ({ resolved: true, path: "Docs/Alpha.md" }),
+      vi.fn(),
+      vi.fn(),
+    );
+    const resolvedView = resolvedTooltip.create({} as never);
+    const resolvedBtn = resolvedView.dom.querySelector<HTMLButtonElement>(".cm-link-tooltip-action")!;
+    expect(resolvedBtn.textContent).toBe("Open Alpha →");
+    expect(resolvedBtn.classList.contains("is-unresolved")).toBe(false);
+    expect(resolvedBtn.title).toBe("Docs/Alpha.md");
+
+    const unresolvedTooltip = buildLinkTooltip(
+      {
+        from: 0,
+        to: 8,
+        link: {
+          kind: "wikilink",
+          from: 0,
+          to: 8,
+          wikilink: { embed: false, target: "Beta", heading: "", alias: "", raw: "[[Beta]]" },
+        },
+      },
+      () => ({ resolved: false }),
+      vi.fn(),
+      vi.fn(),
+    );
+    const unresolvedView = unresolvedTooltip.create({} as never);
+    const unresolvedBtn = unresolvedView.dom.querySelector<HTMLButtonElement>(".cm-link-tooltip-action")!;
+    expect(unresolvedBtn.textContent).toBe("Create Beta →");
+    expect(unresolvedBtn.classList.contains("is-unresolved")).toBe(true);
+    expect(unresolvedBtn.title).toContain("not created yet");
   });
 });

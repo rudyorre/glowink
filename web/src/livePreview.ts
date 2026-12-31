@@ -16,9 +16,12 @@ import {
 import { assetUrl } from "./api";
 import { icons } from "./icons";
 import {
+  createWikilinkResolver,
   isImagePath,
   parseWikilinkInner,
+  resolveParsedWikilink,
   type ParsedWikilink,
+  type WikilinkResolver,
 } from "./markdown";
 import {
   editRawTableEffect,
@@ -30,6 +33,8 @@ import type { FileEntry, NoteLink } from "./types";
 export interface LivePreviewOptions {
   getFiles: () => FileEntry[];
   getCurrentLinks?: () => NoteLink[];
+  getCurrentNotePath?: () => string;
+  getAssetPaths?: () => string[];
   onWikilinkClick: (link: ParsedWikilink) => void;
   onExternalUrlClick: (url: string) => void;
   onTagClick?: (tag: string) => void;
@@ -70,6 +75,8 @@ export interface FrontmatterRange {
 }
 
 export const setFrontmatterCollapsedEffect = StateEffect.define<boolean>();
+/** Dispatched when the vault file index or current note links change so resolved/unresolved link decorations refresh live. */
+export const refreshLinksEffect = StateEffect.define<void>();
 
 function tryUnquoteYamlScalar(raw: string): { quoted: boolean; value: string } {
   const s = raw.trim();
@@ -380,12 +387,52 @@ function extractTagItems(value: FrontmatterValue): string[] {
   return tags;
 }
 
+function buildOptsResolver(
+  opts: Pick<LivePreviewOptions, "getFiles" | "getCurrentLinks" | "getCurrentNotePath" | "getAssetPaths">,
+): { currentPath: string; resolve: WikilinkResolver } {
+  const currentPath = opts.getCurrentNotePath?.() ?? "";
+  const resolve = createWikilinkResolver(
+    currentPath,
+    opts.getFiles(),
+    opts.getCurrentLinks?.() ?? [],
+    opts.getAssetPaths?.() ?? [],
+  );
+  return { currentPath, resolve };
+}
+
+function computeFrontmatterLinksSignature(
+  fields: FrontmatterField[],
+  resolve: WikilinkResolver,
+  currentPath: string,
+): string {
+  const parts: string[] = [];
+  const check = (raw: string) => {
+    const trimmed = raw.trim();
+    const m = trimmed.match(/^\[\[([^\r\n\]]+?)\]\]$/);
+    if (!m) return;
+    const parsed = parseWikilinkInner(m[1], false, trimmed);
+    const res = resolveParsedWikilink(parsed, resolve, currentPath);
+    parts.push(`${res.resolved ? "1" : "0"}:${res.path ?? ""}`);
+  };
+  for (const field of fields) {
+    if (field.value.kind === "scalar") {
+      check(field.value.value);
+    } else if (field.value.kind === "list") {
+      for (const item of field.value.items) check(item);
+    }
+  }
+  return parts.join("|");
+}
+
 class FrontmatterPropertiesWidget extends WidgetType {
   constructor(
     readonly fields: FrontmatterField[],
     readonly raw: string,
     readonly editPos: number,
     readonly collapsed: boolean,
+    readonly linksSignature: string,
+    readonly resolve: WikilinkResolver,
+    readonly currentPath: string,
     readonly opts: LivePreviewOptions,
   ) {
     super();
@@ -395,7 +442,8 @@ class FrontmatterPropertiesWidget extends WidgetType {
     return (
       other.raw === this.raw &&
       other.editPos === this.editPos &&
-      other.collapsed === this.collapsed
+      other.collapsed === this.collapsed &&
+      other.linksSignature === this.linksSignature
     );
   }
 
@@ -414,17 +462,24 @@ class FrontmatterPropertiesWidget extends WidgetType {
     const wikiMatch = trimmed.match(/^\[\[([^\r\n\]]+?)\]\]$/);
     if (wikiMatch) {
       const parsed = parseWikilinkInner(wikiMatch[1], false, trimmed);
+      const resolution = resolveParsedWikilink(parsed, this.resolve, this.currentPath);
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "cm-lp-fm-link";
-      btn.textContent =
+      btn.className = resolution.resolved ? "cm-lp-fm-link" : "cm-lp-fm-link is-unresolved";
+      if (!resolution.resolved) {
+        btn.dataset.unresolved = "true";
+      }
+      const label =
         parsed.alias ||
         (parsed.heading
           ? parsed.target
             ? `${parsed.target} > ${parsed.heading}`
             : `#${parsed.heading}`
           : parsed.target);
-      btn.title = `Open ${parsed.target || parsed.heading}`;
+      btn.textContent = label;
+      btn.title = resolution.resolved
+        ? resolution.path || `Open ${parsed.target || parsed.heading}`
+        : `${parsed.target || label} — not created yet (click to create)`;
       btn.addEventListener("mousedown", (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -748,9 +803,87 @@ interface PendingDeco {
 
 const SAFE_URL_RE = /^(?:https?:\/\/|mailto:)/i;
 
+function collectRawWikilinkDecorations(
+  lineText: string,
+  lineFrom: number,
+  resolve: WikilinkResolver,
+  currentPath: string,
+  out: PendingDeco[],
+): void {
+  const len = lineText.length;
+  let i = 0;
+
+  const pushMark = (from: number, to: number, className: string, attrs?: Record<string, string>) => {
+    if (to > from) {
+      out.push({
+        from,
+        to,
+        deco: Decoration.mark({ class: className, attributes: attrs }),
+        isReplace: false,
+      });
+    }
+  };
+
+  while (i < len) {
+    // Skip inline code spans (`...`)
+    if (lineText[i] === "`") {
+      let ticks = 0;
+      while (i + ticks < len && lineText[i + ticks] === "`") ticks++;
+      const closeStart = lineText.indexOf("`".repeat(ticks), i + ticks);
+      if (closeStart > i + ticks) {
+        i = closeStart + ticks;
+        continue;
+      }
+      i += ticks;
+      continue;
+    }
+
+    // Wikilink [[...]] (skip ![[embeds]])
+    if (
+      lineText[i] === "[" &&
+      lineText[i + 1] === "[" &&
+      (i === 0 || lineText[i - 1] !== "!")
+    ) {
+      const closeIdx = lineText.indexOf("]]", i + 2);
+      if (closeIdx > i + 2) {
+        const inner = lineText.slice(i + 2, closeIdx);
+        if (!inner.includes("]")) {
+          const parsed = parseWikilinkInner(inner, false, lineText.slice(i, closeIdx + 2));
+          const resolution = resolveParsedWikilink(parsed, resolve, currentPath);
+          const suffix = resolution.resolved ? "" : " is-unresolved";
+          const bracketClass = `cm-wikilink-bracket${suffix}`;
+          const linkClass = `cm-wikilink${suffix}`;
+          const attrs: Record<string, string> | undefined = resolution.resolved
+            ? undefined
+            : { "data-unresolved": "true" };
+
+          pushMark(lineFrom + i, lineFrom + i + 2, bracketClass);
+          const pipeMatch = inner.match(/\\?\|/);
+          if (pipeMatch && pipeMatch.index !== undefined) {
+            const pipeStart = lineFrom + i + 2 + pipeMatch.index;
+            const pipeEnd = pipeStart + pipeMatch[0].length;
+            pushMark(lineFrom + i + 2, pipeStart, linkClass, attrs);
+            pushMark(pipeStart, pipeEnd, bracketClass);
+            pushMark(pipeEnd, lineFrom + closeIdx, linkClass, attrs);
+          } else {
+            pushMark(lineFrom + i + 2, lineFrom + closeIdx, linkClass, attrs);
+          }
+          pushMark(lineFrom + closeIdx, lineFrom + closeIdx + 2, bracketClass);
+          i = closeIdx + 2;
+          continue;
+        }
+      }
+    }
+
+    i++;
+  }
+}
+
 function collectInlineDecorations(
   lineText: string,
   lineFrom: number,
+  resolve: WikilinkResolver,
+  currentPath: string,
   out: PendingDeco[],
 ): void {
   const len = lineText.length;
@@ -799,19 +932,43 @@ function collectInlineDecorations(
       if (closeIdx > i + 2) {
         const inner = lineText.slice(i + 2, closeIdx);
         if (!inner.includes("]")) {
-          const pipeIdx = inner.indexOf("|");
-          if (pipeIdx !== -1 && pipeIdx + 1 < inner.length) {
-            // Hide `[[target|` and `]]`, show alias
-            pushHide(lineFrom + i, lineFrom + i + 2 + pipeIdx + 1);
-            pushMark(lineFrom + i + 2 + pipeIdx + 1, lineFrom + closeIdx, "cm-lp-link", {
-              "data-lp-wikilink": inner,
-            });
-            pushHide(lineFrom + closeIdx, lineFrom + closeIdx + 2);
+          const parsed = parseWikilinkInner(inner, false, lineText.slice(i, closeIdx + 2));
+          const resolution = resolveParsedWikilink(parsed, resolve, currentPath);
+          const linkClass = resolution.resolved ? "cm-lp-link" : "cm-lp-link is-unresolved";
+          const label =
+            parsed.alias || parsed.target || (parsed.heading ? `#${parsed.heading}` : inner);
+          const attrs: Record<string, string> = {
+            "data-lp-wikilink": inner,
+            title: resolution.resolved
+              ? resolution.path || `Open ${label}`
+              : `${parsed.target || label} — not created yet (click to create)`,
+          };
+          if (!resolution.resolved) {
+            attrs["data-lp-unresolved"] = "true";
+          }
+
+          const pipeMatch = inner.match(/\\?\|/);
+          if (pipeMatch && pipeMatch.index !== undefined) {
+            let aliasStart = pipeMatch.index + pipeMatch[0].length;
+            while (
+              aliasStart < inner.length &&
+              (inner[aliasStart] === " " || inner[aliasStart] === "\t")
+            ) {
+              aliasStart++;
+            }
+            if (aliasStart < inner.length) {
+              // Hide `[[target|` (and optional spaces after `|`) and `]]`, show alias
+              pushHide(lineFrom + i, lineFrom + i + 2 + aliasStart);
+              pushMark(lineFrom + i + 2 + aliasStart, lineFrom + closeIdx, linkClass, attrs);
+              pushHide(lineFrom + closeIdx, lineFrom + closeIdx + 2);
+            } else {
+              pushHide(lineFrom + i, lineFrom + i + 2);
+              pushMark(lineFrom + i + 2, lineFrom + closeIdx, linkClass, attrs);
+              pushHide(lineFrom + closeIdx, lineFrom + closeIdx + 2);
+            }
           } else {
             pushHide(lineFrom + i, lineFrom + i + 2);
-            pushMark(lineFrom + i + 2, lineFrom + closeIdx, "cm-lp-link", {
-              "data-lp-wikilink": inner,
-            });
+            pushMark(lineFrom + i + 2, lineFrom + closeIdx, linkClass, attrs);
             pushHide(lineFrom + closeIdx, lineFrom + closeIdx + 2);
           }
           i = closeIdx + 2;
@@ -991,6 +1148,7 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
         if (activeLines.has(ln)) cursorInFm = true;
       }
       if (!cursorInFm) {
+        const { currentPath, resolve } = buildOptsResolver(opts);
         const collapsed = state.field(frontmatterCollapsedField, false) ?? false;
         const editPos =
           fm.fields.length > 0
@@ -998,6 +1156,7 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
             : state.doc.lines >= 2
               ? state.doc.line(2).from
               : 0;
+        const linksSignature = computeFrontmatterLinksSignature(fm.fields, resolve, currentPath);
         blocks.push({
           from: fm.from,
           to: fm.to,
@@ -1007,6 +1166,9 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
               fm.raw,
               editPos,
               collapsed,
+              linksSignature,
+              resolve,
+              currentPath,
               opts,
             ),
             block: true,
@@ -1088,7 +1250,10 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
         tr.docChanged ||
         tr.selection ||
         tr.effects.some(
-          (e) => e.is(editRawTableEffect) || e.is(setFrontmatterCollapsedEffect),
+          (e) =>
+            e.is(editRawTableEffect) ||
+            e.is(setFrontmatterCollapsedEffect) ||
+            e.is(refreshLinksEffect),
         )
       ) {
         return buildBlockDecorations(tr.state);
@@ -1103,6 +1268,16 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
     const activeLines = getActiveLines(state);
     const fm = findFrontmatterRange(state);
     const fmEnd = fm ? fm.endLine : 0;
+    let cursorInFm = false;
+    if (fm) {
+      for (let ln = 1; ln <= fmEnd; ln++) {
+        if (activeLines.has(ln)) {
+          cursorInFm = true;
+          break;
+        }
+      }
+    }
+    const { currentPath, resolve } = buildOptsResolver(opts);
 
     let maxVisibleLine = 1;
     for (const { to } of view.visibleRanges) {
@@ -1126,7 +1301,13 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
       for (let ln = startLn; ln <= endLn; ln++) {
         if (visited.has(ln)) continue;
         visited.add(ln);
-        if (ln <= fmEnd) continue;
+        if (ln <= fmEnd) {
+          if (cursorInFm && ln > 1 && ln < fmEnd) {
+            const fmLine = state.doc.line(ln);
+            collectRawWikilinkDecorations(fmLine.text, fmLine.from, resolve, currentPath, pending);
+          }
+          continue;
+        }
 
         const line = state.doc.line(ln);
         if (fencedLines.has(ln)) {
@@ -1181,7 +1362,15 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
               deco: Decoration.replace({}),
               isReplace: true,
             });
-            collectInlineDecorations(text.slice(prefixLen), line.from + prefixLen, pending);
+            collectInlineDecorations(
+              text.slice(prefixLen),
+              line.from + prefixLen,
+              resolve,
+              currentPath,
+              pending,
+            );
+          } else {
+            collectRawWikilinkDecorations(text, line.from, resolve, currentPath, pending);
           }
           continue;
         }
@@ -1203,7 +1392,15 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
               deco: Decoration.replace({}),
               isReplace: true,
             });
-            collectInlineDecorations(text.slice(prefixLen), line.from + prefixLen, pending);
+            collectInlineDecorations(
+              text.slice(prefixLen),
+              line.from + prefixLen,
+              resolve,
+              currentPath,
+              pending,
+            );
+          } else {
+            collectRawWikilinkDecorations(text, line.from, resolve, currentPath, pending);
           }
           continue;
         }
@@ -1223,7 +1420,13 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
             isReplace: true,
           });
           const bodyStart = taskMatch[0].length;
-          collectInlineDecorations(text.slice(bodyStart), line.from + bodyStart, pending);
+          collectInlineDecorations(
+            text.slice(bodyStart),
+            line.from + bodyStart,
+            resolve,
+            currentPath,
+            pending,
+          );
           continue;
         }
 
@@ -1238,12 +1441,20 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
             isReplace: true,
           });
           const bodyStart = bulletMatch[0].length;
-          collectInlineDecorations(text.slice(bodyStart), line.from + bodyStart, pending);
+          collectInlineDecorations(
+            text.slice(bodyStart),
+            line.from + bodyStart,
+            resolve,
+            currentPath,
+            pending,
+          );
           continue;
         }
 
         if (!isActive) {
-          collectInlineDecorations(text, line.from, pending);
+          collectInlineDecorations(text, line.from, resolve, currentPath, pending);
+        } else {
+          collectRawWikilinkDecorations(text, line.from, resolve, currentPath, pending);
         }
       }
     }
@@ -1275,7 +1486,12 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
         this.decorations = buildInlineDecorations(view);
       }
       update(update: ViewUpdate) {
-        if (update.docChanged || update.selectionSet || update.viewportChanged) {
+        if (
+          update.docChanged ||
+          update.selectionSet ||
+          update.viewportChanged ||
+          update.transactions.some((tr) => tr.effects.some((e) => e.is(refreshLinksEffect)))
+        ) {
           this.decorations = buildInlineDecorations(update.view);
         }
       }
@@ -1326,4 +1542,64 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
     livePreviewInlinePlugin,
     livePreviewDomHandlers,
   ];
+}
+
+/**
+ * Highlights [[wikilinks]] in Source Mode with resolved vs unresolved Obsidian-style classes,
+ * skipping fenced code blocks and inline code spans.
+ */
+export function createSourceWikilinkExtension(
+  opts: Pick<LivePreviewOptions, "getFiles" | "getCurrentLinks" | "getCurrentNotePath" | "getAssetPaths">,
+): Extension {
+  const buildDecorations = (view: EditorView): DecorationSet => {
+    const state = view.state;
+    let maxVisibleLine = 1;
+    for (const { to } of view.visibleRanges) {
+      const ln = state.doc.lineAt(to).number;
+      if (ln > maxVisibleLine) maxVisibleLine = ln;
+    }
+    const fencedLines = computeFenceLines(state, maxVisibleLine);
+    const { currentPath, resolve } = buildOptsResolver(opts);
+    const pending: PendingDeco[] = [];
+    const visited = new Set<number>();
+
+    for (const { from, to } of view.visibleRanges) {
+      const startLn = state.doc.lineAt(from).number;
+      const endLn = state.doc.lineAt(to).number;
+      for (let ln = startLn; ln <= endLn; ln++) {
+        if (visited.has(ln) || fencedLines.has(ln)) continue;
+        visited.add(ln);
+        const line = state.doc.line(ln);
+        collectRawWikilinkDecorations(line.text, line.from, resolve, currentPath, pending);
+      }
+    }
+
+    pending.sort((a, b) => a.from - b.from || a.to - b.to);
+    const builder = new RangeSetBuilder<Decoration>();
+    for (const item of pending) {
+      builder.add(item.from, item.to, item.deco);
+    }
+    return builder.finish();
+  };
+
+  return ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+      constructor(view: EditorView) {
+        this.decorations = buildDecorations(view);
+      }
+      update(update: ViewUpdate) {
+        if (
+          update.docChanged ||
+          update.viewportChanged ||
+          update.transactions.some((tr) => tr.effects.some((e) => e.is(refreshLinksEffect)))
+        ) {
+          this.decorations = buildDecorations(update.view);
+        }
+      }
+    },
+    {
+      decorations: (v) => v.decorations,
+    },
+  );
 }

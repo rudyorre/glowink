@@ -1,15 +1,18 @@
 import DOMPurify from "dompurify";
 import { Marked, type RendererObject, type TokenizerAndRendererExtension, type Tokens } from "marked";
 import { assetUrl } from "./api";
+import type { FileEntry, NoteLink } from "./types";
 
 export interface LinkResolution {
   resolved: boolean;
   path?: string;
 }
 
+export type WikilinkResolver = (target: string, isEmbed?: boolean) => LinkResolution;
+
 export interface RenderOptions {
   /** Resolves a wikilink or embed target synchronously using known vault files / note links. */
-  resolveLink?: (target: string, isEmbed: boolean) => LinkResolution;
+  resolveLink?: WikilinkResolver;
 }
 
 const IMAGE_EXTS = new Set([
@@ -110,6 +113,179 @@ export function parseWikilinkInner(inner: string, embed: boolean, raw: string): 
     alias,
     raw,
   };
+}
+
+function dirOfPath(p: string): string {
+  const idx = p.lastIndexOf("/");
+  return idx === -1 ? "" : p.slice(0, idx);
+}
+
+function resolveRelativeTarget(fromDir: string, target: string): string | null {
+  const parts = fromDir ? fromDir.split("/") : [];
+  for (const seg of target.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      if (parts.length === 0) return null;
+      parts.pop();
+    } else {
+      parts.push(seg);
+    }
+  }
+  return parts.length > 0 ? parts.join("/") : null;
+}
+
+/**
+ * Creates a synchronous wikilink/embed resolver mirroring Obsidian & the Go backend's
+ * shortest-path + relative + ancestor sub-vault resolution rules.
+ */
+export function createWikilinkResolver(
+  currentPath: string,
+  files: FileEntry[],
+  links: NoteLink[] = [],
+  assetPaths: string[] = [],
+): WikilinkResolver {
+  const mdPathSet = new Set<string>();
+  const assetPathSet = new Set<string>();
+  const allPaths: string[] = [];
+  const seenPaths = new Set<string>();
+
+  for (const f of files) {
+    const lower = f.path.toLowerCase();
+    mdPathSet.add(lower);
+    if (!seenPaths.has(lower)) {
+      seenPaths.add(lower);
+      allPaths.push(f.path);
+    }
+  }
+  for (const p of assetPaths) {
+    const lower = p.toLowerCase();
+    assetPathSet.add(lower);
+    if (!seenPaths.has(lower)) {
+      seenPaths.add(lower);
+      allPaths.push(p);
+    }
+  }
+
+  const linkMap = new Map<string, string>();
+  for (const l of links) {
+    if (!l.target || !l.resolvedPath) continue;
+    const rpLower = l.resolvedPath.toLowerCase();
+    const isMd = rpLower.endsWith(".md");
+    // Drop stale resolvedPath entries if the live vault list no longer contains that file.
+    if (isMd && files.length > 0 && !mdPathSet.has(rpLower)) continue;
+    if (!isMd && assetPaths.length > 0 && !assetPathSet.has(rpLower)) continue;
+    linkMap.set(l.target.trim().toLowerCase(), l.resolvedPath);
+  }
+
+  const byPath = new Map<string, string>();
+  const byBasename = new Map<string, { path: string; depth: number }>();
+  const lowerEntries: Array<{ lower: string; lowerNoMd: string; path: string }> = [];
+
+  for (const p of allPaths) {
+    const lower = p.toLowerCase();
+    const isMd = lower.endsWith(".md");
+    const lowerNoMd = isMd ? lower.slice(0, -3) : lower;
+
+    if (!byPath.has(lower)) byPath.set(lower, p);
+    if (isMd && !byPath.has(lowerNoMd)) byPath.set(lowerNoMd, p);
+
+    const depth = (p.match(/\//g) ?? []).length;
+    const slashIdx = lower.lastIndexOf("/");
+    const baseLower = slashIdx === -1 ? lower : lower.slice(slashIdx + 1);
+    const baseNoMd = isMd ? baseLower.slice(0, -3) : baseLower;
+
+    const recordBase = (key: string) => {
+      const prev = byBasename.get(key);
+      if (!prev || depth < prev.depth || (depth === prev.depth && lower < prev.path.toLowerCase())) {
+        byBasename.set(key, { path: p, depth });
+      }
+    };
+    recordBase(baseLower);
+    if (isMd) recordBase(baseNoMd);
+
+    lowerEntries.push({ lower, lowerNoMd, path: p });
+  }
+
+  const currentDir = dirOfPath(currentPath);
+  const ancestorPrefixes: string[] = [];
+  if (currentDir) {
+    const parts = currentDir.split("/");
+    for (let i = parts.length; i >= 1; i--) {
+      ancestorPrefixes.push(parts.slice(0, i).join("/").toLowerCase());
+    }
+  }
+
+  return (rawTarget: string): LinkResolution => {
+    let target = rawTarget.trim();
+    const pipeIdx = target.indexOf("|");
+    if (pipeIdx !== -1) target = target.slice(0, pipeIdx).trim();
+    const hashIdx = target.indexOf("#");
+    if (hashIdx !== -1) target = target.slice(0, hashIdx).trim();
+    target = target.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!target) return { resolved: false };
+
+    const lower = target.toLowerCase();
+
+    if (target.startsWith("./") || target.startsWith("../")) {
+      const joined = resolveRelativeTarget(currentDir, target);
+      if (!joined) return { resolved: false };
+      const rel = byPath.get(joined.toLowerCase());
+      return rel ? { resolved: true, path: rel } : { resolved: false };
+    }
+
+    const fromLinks = linkMap.get(lower);
+    if (fromLinks) return { resolved: true, path: fromLinks };
+
+    if (target.includes("/")) {
+      const direct = byPath.get(lower);
+      if (direct) return { resolved: true, path: direct };
+
+      for (const prefix of ancestorPrefixes) {
+        const rel = byPath.get(`${prefix}/${lower}`);
+        if (rel) return { resolved: true, path: rel };
+      }
+
+      const suffix = `/${lower}`;
+      for (const entry of lowerEntries) {
+        if (entry.lower.endsWith(suffix) || entry.lowerNoMd.endsWith(suffix)) {
+          return { resolved: true, path: entry.path };
+        }
+      }
+      return { resolved: false };
+    }
+
+    // Target without '/': prefer same folder -> vault root -> ancestor folders -> global basename.
+    if (ancestorPrefixes.length > 0) {
+      const sameDir = byPath.get(`${ancestorPrefixes[0]}/${lower}`);
+      if (sameDir) return { resolved: true, path: sameDir };
+    }
+    const atRoot = byPath.get(lower);
+    if (atRoot) return { resolved: true, path: atRoot };
+
+    for (let i = 1; i < ancestorPrefixes.length; i++) {
+      const ancMatch = byPath.get(`${ancestorPrefixes[i]}/${lower}`);
+      if (ancMatch) return { resolved: true, path: ancMatch };
+    }
+
+    const byBase = byBasename.get(lower);
+    if (byBase) return { resolved: true, path: byBase.path };
+
+    return { resolved: false };
+  };
+}
+
+/**
+ * Resolves a parsed wikilink, treating same-note heading links ([[#Heading]]) as resolved.
+ */
+export function resolveParsedWikilink(
+  link: Pick<ParsedWikilink, "target" | "heading" | "embed">,
+  resolve: WikilinkResolver,
+  currentPath = "",
+): LinkResolution {
+  if (!link.target) {
+    return link.heading ? { resolved: true, path: currentPath || undefined } : { resolved: false };
+  }
+  return resolve(link.target, link.embed);
 }
 
 export function extractExcalidrawTextPreview(content: string): string[] {
@@ -378,7 +554,10 @@ function createMarkedInstance(options: RenderOptions): Marked {
       // Same-note heading link [[#Heading]] is always resolved
       const isResolved = resolution.resolved || (!parsed.target && Boolean(parsed.heading));
       const unresolvedClass = isResolved ? "" : " is-unresolved";
-      return `<a class="internal-link${unresolvedClass}" href="#" data-wikilink-target="${escapeHtml(parsed.target)}" data-wikilink-heading="${escapeHtml(parsed.heading)}" data-resolved-path="${escapeHtml(resolvedPath)}">${escapeHtml(label)}</a>`;
+      const linkTitle = isResolved
+        ? resolvedPath || label
+        : `${parsed.target || label} — not created yet (click to create)`;
+      return `<a class="internal-link${unresolvedClass}" href="#" title="${escapeHtml(linkTitle)}" data-wikilink-target="${escapeHtml(parsed.target)}" data-wikilink-heading="${escapeHtml(parsed.heading)}" data-resolved-path="${escapeHtml(resolvedPath)}">${escapeHtml(label)}</a>`;
     },
   };
 

@@ -668,10 +668,12 @@
 }
 
 .outgoing-item.is-unresolved .outgoing-dot {
-  background: var(--text-faint);
+  background: transparent;
+  border: 1.5px solid var(--text-faint);
 }
 
 .outgoing-item.is-unresolved .outgoing-label {
   color: var(--text-muted);
+  opacity: 0.78;
 }
 

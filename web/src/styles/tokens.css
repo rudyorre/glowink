@@ -9,6 +9,11 @@
   --accent-soft: rgba(13, 138, 128, 0.12);
   --accent-ring: rgba(13, 138, 128, 0.32);
 
+  --link-decoration-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  --link-unresolved-color: var(--accent);
+  --link-unresolved-opacity: 0.52;
+  --link-unresolved-decoration-color: color-mix(in srgb, var(--accent) 42%, transparent);
+
   --bg-canvas: #ffffff;
   --bg-sidebar: #f7f7f9;
   --bg-elevated: #ffffff;
