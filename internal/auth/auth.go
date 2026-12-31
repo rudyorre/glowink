@@ -49,7 +49,8 @@ type Config struct {
 	CFAccessCertsURL string
 	CFAccessIssuer   string
 
-	PinHash string
+	PinHash   string
+	APITokens []TokenConfig
 
 	SessionSecret  []byte
 	SessionTTL     time.Duration
@@ -62,8 +63,10 @@ type Config struct {
 
 // User represents the authenticated caller.
 type User struct {
-	Email  string `json:"email"`
-	Method string `json:"method"`
+	Email  string      `json:"email"`
+	Name   string      `json:"name,omitempty"`
+	Method string      `json:"method"`
+	Scope  *TokenScope `json:"scope,omitempty"`
 }
 
 // Methods lists enabled authentication methods.
@@ -71,6 +74,7 @@ type Methods struct {
 	Google     bool `json:"google"`
 	Cloudflare bool `json:"cloudflare"`
 	Pin        bool `json:"pin"`
+	Token      bool `json:"token"`
 }
 
 // Status matches GET /api/auth/status.
@@ -92,6 +96,7 @@ type Manager struct {
 	authRequired    bool
 	cf              *cfVerifier
 	pinLimiter      *pinRateLimiter
+	tokens          []compiledToken
 	httpClient      *http.Client
 	now             func() time.Time
 }
@@ -146,10 +151,16 @@ func New(cfg Config) (*Manager, error) {
 		allowed[e] = struct{}{}
 	}
 
+	compiledTokens, err := compileTokens(cfg.APITokens)
+	if err != nil {
+		return nil, err
+	}
+
 	methods := Methods{
 		Google:     cfg.GoogleClientID != "" && cfg.GoogleClientSecret != "",
 		Cloudflare: cfg.CFAccessTeamDomain != "" && cfg.CFAccessAud != "",
 		Pin:        cfg.PinHash != "",
+		Token:      len(compiledTokens) > 0,
 	}
 
 	if (methods.Google || methods.Cloudflare) && len(allowed) == 0 {
@@ -168,7 +179,7 @@ func New(cfg Config) (*Manager, error) {
 		ephemeral = true
 	}
 
-	authRequired := !cfg.InsecureNoAuth && (methods.Google || methods.Cloudflare || methods.Pin)
+	authRequired := !cfg.InsecureNoAuth && (methods.Google || methods.Cloudflare || methods.Pin || methods.Token)
 
 	var cf *cfVerifier
 	if methods.Cloudflare {
@@ -185,6 +196,7 @@ func New(cfg Config) (*Manager, error) {
 		authRequired:    authRequired,
 		cf:              cf,
 		pinLimiter:      newPinRateLimiter(nowFn),
+		tokens:          compiledTokens,
 		httpClient:      cfg.HTTPClient,
 		now:             nowFn,
 	}, nil
@@ -198,7 +210,21 @@ func (m *Manager) AuthRequired() bool { return m.authRequired }
 
 // AnyMethodConfigured reports whether at least one auth mechanism is enabled.
 func (m *Manager) AnyMethodConfigured() bool {
-	return m.methods.Google || m.methods.Cloudflare || m.methods.Pin
+	return m.methods.Google || m.methods.Cloudflare || m.methods.Pin || m.methods.Token
+}
+
+// UserFromContext returns the authenticated *User attached by RequireAPIAuth, or nil.
+func UserFromContext(ctx context.Context) *User {
+	u, _ := ctx.Value(userContextKey{}).(*User)
+	return u
+}
+
+// ScopeFromContext returns the active *TokenScope for Bearer-authenticated callers, or nil for unrestricted access.
+func ScopeFromContext(ctx context.Context) *TokenScope {
+	if u := UserFromContext(ctx); u != nil {
+		return u.Scope
+	}
+	return nil
 }
 
 // Methods returns the configured authentication methods.
@@ -209,8 +235,19 @@ func (m *Manager) isEmailAllowed(email string) bool {
 	return ok
 }
 
-// Authenticate inspects the request for Cloudflare Access JWT or signed session cookie.
+// Authenticate inspects the request for Bearer API token, Cloudflare Access JWT, or signed session cookie.
 func (m *Manager) Authenticate(r *http.Request) (*User, bool) {
+	// If an Authorization header is explicitly supplied, authenticate strictly via Bearer token
+	// and fail closed on invalid/expired tokens rather than degrading to cookies or no-auth.
+	if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); rawAuth != "" {
+		if bearer, ok := parseBearerToken(rawAuth); ok {
+			return m.authenticateBearer(bearer)
+		}
+		if m.authRequired || m.methods.Token {
+			return nil, false
+		}
+	}
+
 	if !m.authRequired {
 		return &User{Email: "", Method: "none"}, true
 	}
@@ -248,6 +285,33 @@ func (m *Manager) Authenticate(r *http.Request) (*User, bool) {
 	}
 
 	return nil, false
+}
+
+func (m *Manager) authenticateBearer(bearer string) (*User, bool) {
+	if len(m.tokens) == 0 {
+		return nil, false
+	}
+	sum := sha256.Sum256([]byte(bearer))
+	now := m.now()
+
+	var matched *compiledToken
+	for i := range m.tokens {
+		if subtle.ConstantTimeCompare(sum[:], m.tokens[i].digest[:]) == 1 {
+			matched = &m.tokens[i]
+		}
+	}
+	if matched == nil {
+		return nil, false
+	}
+	if !matched.expiresAt.IsZero() && !now.Before(matched.expiresAt) {
+		return nil, false
+	}
+	return &User{
+		Email:  "",
+		Name:   matched.name,
+		Method: "token",
+		Scope:  matched.scope,
+	}, true
 }
 
 // StatusFor builds the GET /api/auth/status payload for r.
@@ -553,6 +617,11 @@ func (m *Manager) RequireAPIAuth(next http.Handler) http.Handler {
 		user, ok := m.Authenticate(r)
 		if !ok {
 			writeAuthError(w, http.StatusUnauthorized, "authentication required", "unauthorized")
+			return
+		}
+
+		if user.Scope != nil && isMutatingMethod(r.Method) && !user.Scope.CanWrite() {
+			writeAuthError(w, http.StatusForbidden, "token scope does not allow write operations", "insufficient_scope")
 			return
 		}
 

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -45,6 +47,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "glowink hash-pin: %v\n", err)
 			os.Exit(1)
 		}
+	case "create-token":
+		if err := runCreateToken(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "glowink create-token: %v\n", err)
+			os.Exit(1)
+		}
 	case "version", "-v", "--version":
 		fmt.Printf("glowink %s\n", version)
 	case "-h", "--help", "help":
@@ -62,6 +69,7 @@ func usage() {
 Usage:
   glowink serve [flags]
   glowink hash-pin [pin]
+  glowink create-token --name <name> [flags]
   glowink version
 
 Run "glowink serve -h" for server flags and GLOWINK_* environment variables.`)
@@ -84,6 +92,7 @@ func runServe(args []string) error {
 
 	pinHash := fs.String("pin-hash", envStr("GLOWINK_PIN_HASH", ""), "scrypt PIN hash from `glowink hash-pin` (env: GLOWINK_PIN_HASH)")
 	pinPlain := fs.String("pin", envStr("GLOWINK_PIN", ""), "dev-only plaintext PIN hashed in memory (env: GLOWINK_PIN)")
+	tokensFile := fs.String("tokens-file", envStr("GLOWINK_TOKENS_FILE", ""), "path to JSON file defining scoped Bearer API tokens (env: GLOWINK_TOKENS_FILE)")
 	sessionSecret := fs.String("session-secret", envStr("GLOWINK_SESSION_SECRET", ""), "HMAC session signing secret (env: GLOWINK_SESSION_SECRET)")
 
 	trustProxy := fs.Bool("trust-proxy", envBool("GLOWINK_TRUST_PROXY", false), "trust X-Forwarded-* / CF-Connecting-IP headers from reverse proxy (env: GLOWINK_TRUST_PROXY)")
@@ -107,6 +116,15 @@ func runServe(args []string) error {
 		effectivePinHash = h
 	}
 
+	var apiTokens []auth.TokenConfig
+	if tf := strings.TrimSpace(*tokensFile); tf != "" {
+		loaded, err := auth.LoadTokensFile(tf)
+		if err != nil {
+			return fmt.Errorf("load tokens file: %w", err)
+		}
+		apiTokens = loaded
+	}
+
 	var emails []string
 	for _, e := range strings.Split(*allowedEmails, ",") {
 		if trimmed := strings.TrimSpace(e); trimmed != "" {
@@ -123,6 +141,7 @@ func runServe(args []string) error {
 		CFAccessTeamDomain: strings.TrimSpace(*cfTeamDomain),
 		CFAccessAud:        strings.TrimSpace(*cfAud),
 		PinHash:            effectivePinHash,
+		APITokens:          apiTokens,
 		SessionSecret:      []byte(*sessionSecret),
 		TrustProxy:         *trustProxy,
 		InsecureNoAuth:     *insecureNoAuth,
@@ -147,6 +166,14 @@ func runServe(args []string) error {
 	}
 	defer v.Close()
 
+	if tf := strings.TrimSpace(*tokensFile); tf != "" {
+		if absTokens, err := filepath.Abs(tf); err == nil {
+			if rel, err := filepath.Rel(v.RootDir(), absTokens); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				log.Printf("WARNING: tokens file %q is inside the vault directory %q; move it outside the vault to avoid committing token hashes to Git", absTokens, v.RootDir())
+			}
+		}
+	}
+
 	idx, err := index.New(v)
 	if err != nil {
 		return fmt.Errorf("index vault: %w", err)
@@ -170,8 +197,8 @@ func runServe(args []string) error {
 	}
 
 	m := authMgr.Methods()
-	log.Printf("glowink listening on http://%s (vault=%s notes=%d git=%t auth[google=%t cloudflare=%t pin=%t])",
-		ln.Addr().String(), v.RootDir(), idx.Tree().NoteCount, gitClient.Enabled(), m.Google, m.Cloudflare, m.Pin)
+	log.Printf("glowink listening on http://%s (vault=%s notes=%d git=%t auth[google=%t cloudflare=%t pin=%t token=%t])",
+		ln.Addr().String(), v.RootDir(), idx.Tree().NoteCount, gitClient.Enabled(), m.Google, m.Cloudflare, m.Pin, m.Token)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -201,7 +228,7 @@ func validateStartupSecurity(addr string, trustProxy, insecureNoAuth, anyAuth bo
 		return nil
 	}
 	if !isLoopbackAddr(addr) || trustProxy {
-		return fmt.Errorf("refusing to start without authentication on addr=%q (trust-proxy=%t): configure Cloudflare Access (--cf-access-team-domain/--cf-access-aud), Google OAuth (--google-client-id/--google-client-secret), a PIN (--pin-hash via `glowink hash-pin`), or pass --insecure-no-auth for trusted local/tailnet dev", addr, trustProxy)
+		return fmt.Errorf("refusing to start without authentication on addr=%q (trust-proxy=%t): configure Cloudflare Access (--cf-access-team-domain/--cf-access-aud), Google OAuth (--google-client-id/--google-client-secret), a PIN (--pin-hash via `glowink hash-pin`), API tokens (--tokens-file), or pass --insecure-no-auth for trusted local/tailnet dev", addr, trustProxy)
 	}
 	return nil
 }
@@ -245,6 +272,94 @@ func runHashPIN(args []string) error {
 		return err
 	}
 	fmt.Println(hash)
+	return nil
+}
+
+type csvFlag []string
+
+func (f *csvFlag) String() string { return strings.Join(*f, ",") }
+
+func (f *csvFlag) Set(v string) error {
+	for _, part := range strings.Split(v, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			*f = append(*f, trimmed)
+		}
+	}
+	return nil
+}
+
+func runCreateToken(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("create-token", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	name := fs.String("name", "", "token name (required, e.g. claude-projects)")
+	access := fs.String("access", string(auth.AccessRead), "access level: read or read-write")
+	var allow, deny csvFlag
+	fs.Var(&allow, "allow", "allowed vault path glob (repeatable or comma-separated, e.g. Projects/**)")
+	fs.Var(&deny, "deny", "denied vault path glob (repeatable or comma-separated, e.g. Private/**)")
+	noFMOptOut := fs.Bool("no-frontmatter-opt-out", false, "ignore private:true / agent:false frontmatter exclusions")
+	expires := fs.String("expires", "", "optional RFC3339 expiration timestamp (e.g. 2027-01-01T00:00:00Z)")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	trimmedName := strings.TrimSpace(*name)
+	if trimmedName == "" {
+		return errors.New("--name is required")
+	}
+	acc := auth.AccessLevel(strings.TrimSpace(*access))
+	if acc != auth.AccessRead && acc != auth.AccessReadWrite {
+		return fmt.Errorf("invalid --access %q (expected %q or %q)", *access, auth.AccessRead, auth.AccessReadWrite)
+	}
+
+	allowCanon := make([]string, 0, len(allow))
+	for _, raw := range allow {
+		canon, err := auth.ValidateGlobPattern(raw)
+		if err != nil {
+			return fmt.Errorf("invalid --allow pattern %q: %w", raw, err)
+		}
+		allowCanon = append(allowCanon, canon)
+	}
+	denyCanon := make([]string, 0, len(deny))
+	for _, raw := range deny {
+		canon, err := auth.ValidateGlobPattern(raw)
+		if err != nil {
+			return fmt.Errorf("invalid --deny pattern %q: %w", raw, err)
+		}
+		denyCanon = append(denyCanon, canon)
+	}
+
+	expStr := strings.TrimSpace(*expires)
+	if expStr != "" {
+		if _, err := time.Parse(time.RFC3339, expStr); err != nil {
+			return fmt.Errorf("invalid --expires %q (expected RFC3339): %w", expStr, err)
+		}
+	}
+
+	plaintext, hash, err := auth.GenerateAPIToken()
+	if err != nil {
+		return err
+	}
+
+	respectFM := !*noFMOptOut
+	entry := auth.TokenConfig{
+		Name:               trimmedName,
+		Hash:               hash,
+		Access:             acc,
+		Allow:              allowCanon,
+		Deny:               denyCanon,
+		RespectFrontmatter: &respectFM,
+		ExpiresAt:          expStr,
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(entry); err != nil {
+		return err
+	}
+
+	fmt.Fprintf(stderr, "Bearer token (save now — it will not be shown again):\n%s\n", plaintext)
 	return nil
 }
 
