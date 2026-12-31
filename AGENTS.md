@@ -4,6 +4,7 @@ Repository-specific rules for working on `glowink`.
 
 ## Verification & Build Gotchas
 
+- Start new branches from `origin/main` (`git fetch origin && git checkout -b <branch> origin/main`) so work doesn't accidentally build on stale or already-merged local branches.
 - Run both backend and frontend checks before pushing:
   ```bash
   go test -count=1 ./... && go vet ./...
@@ -11,6 +12,7 @@ Repository-specific rules for working on `glowink`.
   ```
   Use `go test -race -count=1 ./...` when CGO/gcc is available (CI runs `-race`).
 - `internal/ui/dist/index.html` is a checked-in stub. Always run `git checkout -- internal/ui/dist/index.html` after `npm --prefix web run build` so generated Vite asset hashes are not committed.
+- Keep `docs/API_CONTRACT.md` in sync whenever HTTP API routes, request fields, or response schemas change.
 
 ## Obsidian Compatibility
 
@@ -28,9 +30,10 @@ Repository-specific rules for working on `glowink`.
   git checkout -- internal/ui/dist/index.html
   systemctl --user restart glowink
   ```
-- Verify `systemctl --user is-active glowink`, `~/.local/bin/glowink version`, and `curl -s http://127.0.0.1:8087/api/health`.
+- Verify `systemctl --user is-active glowink`, `~/.local/bin/glowink version`, and `curl -sf --retry 5 --retry-delay 1 --retry-connrefused http://127.0.0.1:8087/api/health`.
 
 ## Releases / Version Bumps
 
 - Versions are driven by annotated SemVer git tags (`vX.Y.Z`) on `main`; no version-bump commit is needed.
+- Use patch bumps (`vX.Y.(Z+1)`) for bug fixes, docs, and small UI polish; use minor bumps (`vX.(Y+1).0`) for larger new features.
 - Fast-forward `main` to `origin/main`, create an annotated tag (`git tag -a vX.Y.Z -m "..."`), and push the tag (`git push origin vX.Y.Z`) to trigger `.github/workflows/release.yml`, then redeploy locally with `VERSION=vX.Y.Z` if `glowink.service` is active.
