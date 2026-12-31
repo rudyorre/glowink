@@ -366,4 +366,26 @@ describe("Sidebar drag-and-drop & multi-select", () => {
     subfolderBtn.click();
     expect(onNewFolder).toHaveBeenCalledWith("Projects");
   });
+
+  it("renders a version pill in the sidebar header and distinguishes preview builds", () => {
+    const sidebar = new Sidebar(root, makeCallbacks());
+    const versionEl = root.querySelector<HTMLAnchorElement>(".sidebar-header .sidebar-version")!;
+    expect(versionEl.classList.contains("is-hidden")).toBe(true);
+
+    sidebar.setVersion("v0.4.0", "https://github.com/rudyorre/glowink");
+    expect(versionEl.classList.contains("is-hidden")).toBe(false);
+    expect(versionEl.classList.contains("is-preview")).toBe(false);
+    expect(versionEl.textContent).toBe("v0.4.0");
+    expect(versionEl.href).toBe("https://github.com/rudyorre/glowink/releases/tag/v0.4.0");
+
+    sidebar.setVersion("v0.4.0-2-g51bed5f", "https://github.com/rudyorre/glowink");
+    expect(versionEl.classList.contains("is-preview")).toBe(true);
+    expect(versionEl.textContent).toBe("v0.4.0-2-g51bed5f");
+    expect(versionEl.href).toBe("https://github.com/rudyorre/glowink/compare/v0.4.0...51bed5f");
+
+    sidebar.setVersion("dev");
+    expect(versionEl.classList.contains("is-preview")).toBe(true);
+    expect(versionEl.textContent).toBe("dev");
+    expect(versionEl.href).toBe("https://github.com/rudyorre/glowink/releases");
+  });
 });

@@ -85,6 +85,11 @@
   text-decoration: underline;
 }
 
+.home-version-pill.is-preview {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
 .home-subtitle {
   margin: 3px 0 0;
   font-size: 13px;

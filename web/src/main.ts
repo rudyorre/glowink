@@ -391,6 +391,7 @@ export class VaultApp {
       this.mobileMediaQuery.addEventListener("change", this.mobileMediaBound);
     }
 
+    this.sidebar.setVersion(this.config.version || "dev", this.config.repoUrl);
     if (this.authStatus) {
       this.sidebar.setAuthStatus(this.authStatus);
     }

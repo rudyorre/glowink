@@ -9,6 +9,7 @@ import type {
   TagCount,
   TreeNode,
 } from "../types";
+import { isReleaseVersion, releaseHref } from "./home";
 
 const EXPANDED_STORAGE_KEY = "glowink.expandedDirs";
 const DRAG_MIME = "application/x-glowink-items";
@@ -153,6 +154,7 @@ export class Sidebar {
   private tagsListEl: HTMLElement;
   private gitFooterEl: HTMLElement;
   private accountFooterEl: HTMLElement;
+  private versionLinkEl: HTMLAnchorElement;
   private mobileThemeBtn: HTMLButtonElement | null = null;
   private currentTheme: "light" | "dark" = "light";
 
@@ -174,7 +176,13 @@ export class Sidebar {
     brandBtn.setAttribute("aria-label", "Home");
     brandBtn.innerHTML = `${brandLogoSvg(20)}<span>glowink</span>`;
     brandBtn.addEventListener("click", () => this.cb.onOpenHome());
-    brandBar.appendChild(brandBtn);
+
+    this.versionLinkEl = document.createElement("a");
+    this.versionLinkEl.className = "sidebar-version is-hidden";
+    this.versionLinkEl.target = "_blank";
+    this.versionLinkEl.rel = "noopener noreferrer";
+
+    brandBar.append(brandBtn, this.versionLinkEl);
 
     // Tabs bar
     const tabsBar = document.createElement("div");
@@ -517,6 +525,22 @@ export class Sidebar {
 
     actionsRow.append(pullBtn, syncBtn);
     this.gitFooterEl.append(infoRow, actionsRow);
+  }
+
+  setVersion(version: string, repoUrl?: string): void {
+    const label = version.trim() || "dev";
+    const preview = !isReleaseVersion(label);
+    this.versionLinkEl.textContent = label;
+    this.versionLinkEl.href = releaseHref(repoUrl || "", label);
+    this.versionLinkEl.classList.toggle("is-preview", preview);
+    this.versionLinkEl.classList.remove("is-hidden");
+    this.versionLinkEl.title = preview
+      ? `${label} (preview/dev build) — View on GitHub`
+      : `${label} — View release notes on GitHub`;
+    this.versionLinkEl.setAttribute(
+      "aria-label",
+      preview ? `Version ${label} (preview build)` : `Version ${label}`,
+    );
   }
 
   setTheme(theme: "light" | "dark"): void {

@@ -35,6 +35,10 @@ export function releaseHref(repoUrl: string, version: string): string {
   return `${base}/releases`;
 }
 
+export function isReleaseVersion(version: string): boolean {
+  return /^v\d+\.\d+\.\d+$/.test(version.trim());
+}
+
 function hasPathInTree(nodes: TreeNode[], target: string): boolean {
   for (const node of nodes) {
     if (node.path === target) return true;
@@ -166,12 +170,15 @@ export function renderHomeView(container: HTMLElement, opts: HomeViewOptions): v
 
   const version = opts.version || "dev";
   const repoUrl = opts.repoUrl || "https://github.com/rudyorre/glowink";
+  const preview = !isReleaseVersion(version);
   const versionLink = document.createElement("a");
-  versionLink.className = "home-version-pill";
+  versionLink.className = `home-version-pill${preview ? " is-preview" : ""}`;
   versionLink.href = releaseHref(repoUrl, version);
   versionLink.target = "_blank";
   versionLink.rel = "noopener noreferrer";
-  versionLink.title = "View release notes on GitHub";
+  versionLink.title = preview
+    ? `${version} (preview/dev build) — View on GitHub`
+    : "View release notes on GitHub";
   versionLink.textContent = version;
 
   titleRow.append(h1, versionLink);

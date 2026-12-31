@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
 import { VaultApp, releaseHref } from "./main";
+import { isReleaseVersion } from "./ui/home";
 
 function mockBrowserApis(): void {
   Object.defineProperty(window, "matchMedia", {
@@ -25,7 +26,9 @@ function mockBrowserApis(): void {
   }
 }
 
-async function mountTestApp(opts: { note?: string } = { note: "README.md" }): Promise<{
+async function mountTestApp(
+  opts: { note?: string; version?: string } = { note: "README.md" },
+): Promise<{
   app: VaultApp;
   root: HTMLElement;
   cmContent: HTMLElement;
@@ -50,7 +53,7 @@ async function mountTestApp(opts: { note?: string } = { note: "README.md" }): Pr
     accentColor: "#de38ff",
     theme: "light",
     gitEnabled: false,
-    version: "v0.1.0",
+    version: opts.version ?? "v0.1.0",
     repoUrl: "https://github.com/rudyorre/glowink",
     dailyNotes: [
       {
@@ -477,6 +480,31 @@ describe("Modal focus restoration", () => {
     expect(root.querySelector(".welcome-box")).not.toBeNull();
     expect(document.title).toBe("Home — glowink");
     expect(root.querySelector(".topbar-title")?.textContent).toBe("Home");
+  });
+
+  it("shows the sidebar header version badge on note views with preview styling for dev builds", async () => {
+    const mounted = await mountTestApp({ note: "README.md", version: "v0.4.0-1-g51bed5f" });
+    app = mounted.app;
+    const { root } = mounted;
+
+    const badge = root.querySelector<HTMLAnchorElement>(".sidebar-header .sidebar-version")!;
+    expect(badge).not.toBeNull();
+    expect(badge.classList.contains("is-hidden")).toBe(false);
+    expect(badge.classList.contains("is-preview")).toBe(true);
+    expect(badge.textContent).toBe("v0.4.0-1-g51bed5f");
+    expect(badge.href).toBe("https://github.com/rudyorre/glowink/compare/v0.4.0...51bed5f");
+  });
+});
+
+describe("isReleaseVersion", () => {
+  it("matches only clean SemVer release tags", () => {
+    expect(isReleaseVersion("v0.1.0")).toBe(true);
+    expect(isReleaseVersion("v1.12.3")).toBe(true);
+    expect(isReleaseVersion("v0.4.0-1-g51bed5f")).toBe(false);
+    expect(isReleaseVersion("v0.4.0-dirty")).toBe(false);
+    expect(isReleaseVersion("v0.4.0-rc.1")).toBe(false);
+    expect(isReleaseVersion("a194814")).toBe(false);
+    expect(isReleaseVersion("dev")).toBe(false);
   });
 });
 
