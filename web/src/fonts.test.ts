@@ -153,6 +153,8 @@ describe("fonts", () => {
     expect(previewHref).toContain("https://fonts.googleapis.com/css2?");
     expect(previewHref).toContain("&text=");
     expect(previewHref).toContain("Source+Code+Pro");
+    expect(previewHref).toContain("Google+Sans");
+    expect(previewHref).toContain("Google+Sans+Code");
 
     // Full active font already loaded
     applyFontSettings({

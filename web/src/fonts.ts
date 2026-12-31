@@ -36,6 +36,9 @@ export interface FontCatalogEntry {
 export const FONT_CATALOG: readonly FontCatalogEntry[] = [
   // Sans-serif
   { name: "Inter", category: "sans", source: "web" },
+  { name: "Google Sans", category: "sans", source: "web" },
+  { name: "Google Sans Text", category: "sans", source: "web" },
+  { name: "Google Sans Flex", category: "sans", source: "web" },
   { name: "IBM Plex Sans", category: "sans", source: "web" },
   { name: "Source Sans 3", category: "sans", source: "web" },
   { name: "Geist", category: "sans", source: "web" },
@@ -62,6 +65,8 @@ export const FONT_CATALOG: readonly FontCatalogEntry[] = [
   { name: "New York", category: "serif", source: "system" },
   // Monospace
   { name: "Source Code Pro", category: "mono", source: "web" },
+  { name: "Google Sans Code", category: "mono", source: "web" },
+  { name: "Google Sans Mono", category: "mono", source: "web" },
   { name: "JetBrains Mono", category: "mono", source: "web" },
   { name: "Fira Code", category: "mono", source: "web" },
   { name: "IBM Plex Mono", category: "mono", source: "web" },
@@ -101,6 +106,11 @@ const GOOGLE_FONT_SPECS: Readonly<Record<string, string>> = {
   "fira code": "Fira+Code:wght@400;500;600;700",
   geist: "Geist:wght@400;500;600;700",
   "geist mono": "Geist+Mono:wght@400;500;600;700",
+  "google sans": "Google+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400;1,700",
+  "google sans code": "Google+Sans+Code:ital,wght@0,400;0,500;0,600;0,700;1,400;1,700",
+  "google sans flex": "Google+Sans+Flex:wght@400;500;600;700",
+  "google sans mono": "Google+Sans+Mono:wght@400;500;700",
+  "google sans text": "Google+Sans+Text:ital,wght@0,400;0,500;0,700;1,400;1,700",
   "ibm plex mono": "IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400;1,700",
   "ibm plex sans": "IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400;1,700",
   "ibm plex serif": "IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;0,700;1,400;1,700",
