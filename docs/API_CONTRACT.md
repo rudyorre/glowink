@@ -187,6 +187,11 @@ Opens or creates today's daily note using the root vault or nested sub-vault's `
   - If `vault` is provided (including `""` for root), uses that vault/sub-vault; otherwise infers the deepest sub-vault ancestor from `from`.
 - `200` (existing) / `201` (created): `{ "path": "Projects/Daily/2026/12/2026-12-30-Wednesday.md", "vault": "Projects", "created": true }`
 
+### `PUT /api/daily-note/config`
+Validates and atomically updates Obsidian's Daily Notes keys (`folder`, `format`, `template`) in `<vault>/.obsidian/daily-notes.json` (root vault `""` or any discovered nested sub-vault), preserving all unknown keys and CRLF line endings.
+- Request: `{ "vault": "", "folder": "Daily", "format": "YYYY-MM-DD", "template": "Templates/Daily" }`
+- `200`: `{ "config": { ... }, "dailyNotes": [ ... ] }`
+
 ---
 
 ## Assets (Images / Attachments)
