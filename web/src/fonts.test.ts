@@ -4,6 +4,9 @@ import {
   DEFAULT_FONT_SETTINGS,
   applyFontSettings,
   buildGoogleFontsHref,
+  buildPreviewGoogleFontsHref,
+  clearPreviewWebFonts,
+  ensurePreviewWebFontsLoaded,
   fontsEqual,
   formatCssFontStack,
   normalizeFontFamily,
@@ -16,6 +19,7 @@ describe("fonts", () => {
   afterEach(() => {
     document.documentElement.removeAttribute("style");
     document.getElementById("glowink-webfonts")?.remove();
+    document.getElementById("glowink-webfonts-preview")?.remove();
   });
 
   it("parses, normalizes, deduplicates, and sanitizes Obsidian comma-separated font lists", () => {
@@ -142,6 +146,33 @@ describe("fonts", () => {
     // Resetting removes the stylesheet
     applyFontSettings(DEFAULT_FONT_SETTINGS);
     expect(document.getElementById("glowink-webfonts")).toBeNull();
+  });
+
+  it("loads text-subsetted preview fonts strictly before the full active-font stylesheet and cleans up on clear", () => {
+    const previewHref = buildPreviewGoogleFontsHref();
+    expect(previewHref).toContain("https://fonts.googleapis.com/css2?");
+    expect(previewHref).toContain("&text=");
+    expect(previewHref).toContain("Source+Code+Pro");
+
+    // Full active font already loaded
+    applyFontSettings({
+      interfaceFontFamily: "Source Code Pro",
+      textFontFamily: "",
+      monospaceFontFamily: "",
+      baseFontSize: 16,
+    });
+    ensurePreviewWebFontsLoaded();
+
+    const previewLink = document.getElementById("glowink-webfonts-preview") as HTMLLinkElement | null;
+    const activeLink = document.getElementById("glowink-webfonts") as HTMLLinkElement | null;
+    expect(previewLink).not.toBeNull();
+    expect(activeLink).not.toBeNull();
+    // Preview subset must precede full active font in document.head so full charsets always win
+    expect(previewLink!.compareDocumentPosition(activeLink!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    clearPreviewWebFonts();
+    expect(document.getElementById("glowink-webfonts-preview")).toBeNull();
+    expect(document.getElementById("glowink-webfonts")).not.toBeNull();
   });
 
   it("resolves per-vault font configs with root fallback", () => {

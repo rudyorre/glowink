@@ -143,6 +143,53 @@ const CSS_GENERIC_FAMILIES = new Set([
 ]);
 
 const WEBFONT_LINK_ID = "glowink-webfonts";
+const PREVIEW_WEBFONT_LINK_ID = "glowink-webfonts-preview";
+
+const CATEGORY_GENERIC_FALLBACK: Record<FontCategory, string> = {
+  sans: "sans-serif",
+  serif: "serif",
+  mono: "monospace",
+};
+
+export function formatCatalogPreviewFontFamily(entry: FontCatalogEntry): string {
+  const escaped = entry.name.replace(/"/g, '\\"');
+  return `"${escaped}", ${CATEGORY_GENERIC_FALLBACK[entry.category]}`;
+}
+
+/**
+ * Builds a single text-subsetted Google Fonts CSS2 URL covering only the unique
+ * characters appearing in catalog web-font names (~4 KB/font, ~125 KB total),
+ * loaded lazily only when the user opens a font picker.
+ */
+export function buildPreviewGoogleFontsHref(): string {
+  const webEntries = FONT_CATALOG.filter((e) => e.source === "web");
+  const chars = Array.from(new Set(webEntries.map((e) => e.name).join("").split("")))
+    .sort()
+    .join("");
+  const families = webEntries
+    .map((e) => `family=${encodeURIComponent(e.name).replace(/%20/g, "+")}`)
+    .sort();
+  return `https://fonts.googleapis.com/css2?${families.join("&")}&text=${encodeURIComponent(chars)}&display=swap`;
+}
+
+export function ensurePreviewWebFontsLoaded(doc: Document = document): void {
+  if (doc.getElementById(PREVIEW_WEBFONT_LINK_ID)) return;
+  const link = doc.createElement("link");
+  link.id = PREVIEW_WEBFONT_LINK_ID;
+  link.rel = "stylesheet";
+  link.href = buildPreviewGoogleFontsHref();
+  // Always insert BEFORE the full active-font stylesheet so full charsets take precedence.
+  const activeLink = doc.getElementById(WEBFONT_LINK_ID);
+  if (activeLink && activeLink.parentNode === doc.head) {
+    doc.head.insertBefore(link, activeLink);
+  } else {
+    doc.head.appendChild(link);
+  }
+}
+
+export function clearPreviewWebFonts(doc: Document = document): void {
+  doc.getElementById(PREVIEW_WEBFONT_LINK_ID)?.remove();
+}
 
 export function parseFontList(raw: string): string[] {
   if (!raw) return [];

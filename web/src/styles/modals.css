@@ -545,12 +545,22 @@
   white-space: nowrap;
 }
 
+.font-combobox-name.is-specimen {
+  font-size: 13.5px;
+  font-weight: 400;
+}
+
 .font-combobox-option.is-selected .font-combobox-name {
   color: var(--accent);
   font-weight: 600;
 }
 
+.font-combobox-option.is-selected .font-combobox-name.is-specimen {
+  font-weight: 400;
+}
+
 .font-combobox-meta {
+  font-family: var(--font-interface);
   font-size: 11px;
   color: var(--text-muted);
   white-space: nowrap;

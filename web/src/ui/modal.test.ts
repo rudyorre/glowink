@@ -479,7 +479,13 @@ describe("Quick Switcher modal", () => {
     expect(ifaceMenu.classList.contains("is-hidden")).toBe(false);
     const allOptions = ifaceMenu.querySelectorAll(".font-combobox-option");
     expect(allOptions.length).toBeGreaterThan(25);
-    expect(ifaceMenu.querySelector('.font-combobox-option.is-selected[data-font-value="Source Code Pro"]')).not.toBeNull();
+    const scpOption = ifaceMenu.querySelector<HTMLElement>('.font-combobox-option.is-selected[data-font-value="Source Code Pro"]')!;
+    expect(scpOption).not.toBeNull();
+    // Catalog options render their name in their own typeface; Default row keeps UI font
+    expect(scpOption.querySelector<HTMLElement>(".font-combobox-name")!.style.fontFamily).toContain("Source Code Pro");
+    const defaultOption = ifaceMenu.querySelector<HTMLElement>('.font-combobox-option[data-font-value=""]')!;
+    expect(defaultOption.querySelector<HTMLElement>(".font-combobox-name")!.style.fontFamily).toBe("");
+    expect(document.getElementById("glowink-webfonts-preview")).not.toBeNull();
 
     // Pressing Escape closes the dropdown without closing the Settings modal
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -523,5 +529,6 @@ describe("Quick Switcher modal", () => {
     expect(ifaceMenu.classList.contains("is-hidden")).toBe(true);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await expect(promise).resolves.toBe(false);
+    expect(document.getElementById("glowink-webfonts-preview")).toBeNull();
   });
 });

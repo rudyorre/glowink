@@ -8,7 +8,10 @@ import {
   DEFAULT_FONT_SETTINGS,
   MAX_SLIDER_FONT_SIZE,
   MIN_SLIDER_FONT_SIZE,
+  clearPreviewWebFonts,
+  ensurePreviewWebFontsLoaded,
   fontsEqual,
+  formatCatalogPreviewFontFamily,
   getFontCatalogForRole,
   normalizeFontSettings,
   parseFontList,
@@ -83,6 +86,7 @@ interface ComboboxOptionItem {
   label: string;
   meta: string;
   selected: boolean;
+  previewFontFamily?: string;
 }
 
 const CATEGORY_LABELS: Record<FontCatalogEntry["category"], string> = {
@@ -210,6 +214,7 @@ function createFontCombobox(opts: {
         label: entry.name,
         meta: entry.source === "system" ? `${CATEGORY_LABELS[entry.category]} · Local` : CATEGORY_LABELS[entry.category],
         selected: currentFamilies.has(entry.name.toLowerCase()),
+        previewFontFamily: formatCatalogPreviewFontFamily(entry),
       });
     }
 
@@ -251,8 +256,11 @@ function createFontCombobox(opts: {
       btn.dataset.fontValue = item.value;
 
       const nameEl = document.createElement("span");
-      nameEl.className = "font-combobox-name";
+      nameEl.className = `font-combobox-name${item.previewFontFamily ? " is-specimen" : ""}`;
       nameEl.textContent = item.label;
+      if (item.previewFontFamily) {
+        nameEl.style.fontFamily = item.previewFontFamily;
+      }
 
       const metaEl = document.createElement("span");
       metaEl.className = "font-combobox-meta";
@@ -295,6 +303,7 @@ function createFontCombobox(opts: {
   };
 
   const openMenu = (filter: boolean) => {
+    ensurePreviewWebFontsLoaded();
     filterActive = filter;
     items = buildItems();
     const selectedIdx = items.findIndex((item) => item.selected);
@@ -1164,6 +1173,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     const unbindViewport = bindVisualViewport(backdrop);
 
     const finish = (saved: boolean) => {
+      clearPreviewWebFonts();
       if (!saved) {
         opts.onPreviewTheme?.(initialThemeMode, initialColorTheme);
         opts.onPreviewFonts?.(initialFonts);
