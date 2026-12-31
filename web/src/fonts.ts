@@ -20,66 +20,75 @@ export const DEFAULT_FONT_SETTINGS: FontSettings = {
   baseFontSize: DEFAULT_BASE_FONT_SIZE,
 };
 
+export type FontCategory = "sans" | "serif" | "mono";
+export type FontRole = "interface" | "text" | "monospace";
+
+export interface FontCatalogEntry {
+  name: string;
+  category: FontCategory;
+  source: "web" | "system";
+}
+
 /**
- * Curated suggestions for Settings font pickers.
- * Users can pick any suggestion or type any locally installed font (or comma-separated fallback stack).
+ * Curated font catalog for Settings combobox pickers.
+ * Users can pick any catalog font or type any locally installed font (or comma-separated stack).
  */
-export const INTERFACE_FONT_SUGGESTIONS: readonly string[] = [
-  "Inter",
-  "Source Code Pro",
-  "IBM Plex Sans",
-  "Source Sans 3",
-  "Geist",
-  "Plus Jakarta Sans",
-  "DM Sans",
-  "Work Sans",
-  "Atkinson Hyperlegible",
-  "Roboto",
-  "Open Sans",
-  "Lato",
-  "Nunito",
-  "SF Pro",
-  "Segoe UI",
-  "Helvetica Neue",
+export const FONT_CATALOG: readonly FontCatalogEntry[] = [
+  // Sans-serif
+  { name: "Inter", category: "sans", source: "web" },
+  { name: "IBM Plex Sans", category: "sans", source: "web" },
+  { name: "Source Sans 3", category: "sans", source: "web" },
+  { name: "Geist", category: "sans", source: "web" },
+  { name: "Plus Jakarta Sans", category: "sans", source: "web" },
+  { name: "DM Sans", category: "sans", source: "web" },
+  { name: "Work Sans", category: "sans", source: "web" },
+  { name: "Atkinson Hyperlegible", category: "sans", source: "web" },
+  { name: "Roboto", category: "sans", source: "web" },
+  { name: "Open Sans", category: "sans", source: "web" },
+  { name: "Lato", category: "sans", source: "web" },
+  { name: "Nunito", category: "sans", source: "web" },
+  { name: "SF Pro", category: "sans", source: "system" },
+  { name: "Segoe UI", category: "sans", source: "system" },
+  { name: "Helvetica Neue", category: "sans", source: "system" },
+  // Serif
+  { name: "Merriweather", category: "serif", source: "web" },
+  { name: "Lora", category: "serif", source: "web" },
+  { name: "Literata", category: "serif", source: "web" },
+  { name: "Newsreader", category: "serif", source: "web" },
+  { name: "Source Serif 4", category: "serif", source: "web" },
+  { name: "IBM Plex Serif", category: "serif", source: "web" },
+  { name: "Spectral", category: "serif", source: "web" },
+  { name: "Georgia", category: "serif", source: "system" },
+  { name: "New York", category: "serif", source: "system" },
+  // Monospace
+  { name: "Source Code Pro", category: "mono", source: "web" },
+  { name: "JetBrains Mono", category: "mono", source: "web" },
+  { name: "Fira Code", category: "mono", source: "web" },
+  { name: "IBM Plex Mono", category: "mono", source: "web" },
+  { name: "Geist Mono", category: "mono", source: "web" },
+  { name: "Roboto Mono", category: "mono", source: "web" },
+  { name: "DM Mono", category: "mono", source: "web" },
+  { name: "Inconsolata", category: "mono", source: "web" },
+  { name: "Space Mono", category: "mono", source: "web" },
+  { name: "Ubuntu Mono", category: "mono", source: "web" },
+  { name: "SF Mono", category: "mono", source: "system" },
+  { name: "Menlo", category: "mono", source: "system" },
+  { name: "Consolas", category: "mono", source: "system" },
+  { name: "Cascadia Mono", category: "mono", source: "system" },
 ];
 
-export const TEXT_FONT_SUGGESTIONS: readonly string[] = [
-  "Inter",
-  "Source Code Pro",
-  "IBM Plex Sans",
-  "Source Sans 3",
-  "Geist",
-  "Merriweather",
-  "Lora",
-  "Literata",
-  "Newsreader",
-  "Source Serif 4",
-  "IBM Plex Serif",
-  "Spectral",
-  "Atkinson Hyperlegible",
-  "Roboto",
-  "Open Sans",
-  "Lato",
-  "Georgia",
-  "New York",
-];
+const ROLE_CATEGORY_ORDER: Record<FontRole, readonly FontCategory[]> = {
+  interface: ["sans", "mono", "serif"],
+  text: ["sans", "serif", "mono"],
+  monospace: ["mono", "sans", "serif"],
+};
 
-export const MONOSPACE_FONT_SUGGESTIONS: readonly string[] = [
-  "Source Code Pro",
-  "JetBrains Mono",
-  "Fira Code",
-  "IBM Plex Mono",
-  "Geist Mono",
-  "Roboto Mono",
-  "DM Mono",
-  "Inconsolata",
-  "Space Mono",
-  "Ubuntu Mono",
-  "SF Mono",
-  "Menlo",
-  "Consolas",
-  "Cascadia Mono",
-];
+export function getFontCatalogForRole(role: FontRole): FontCatalogEntry[] {
+  const order = ROLE_CATEGORY_ORDER[role];
+  return [...FONT_CATALOG].sort(
+    (a, b) => order.indexOf(a.category) - order.indexOf(b.category),
+  );
+}
 
 /**
  * Verified Google Fonts CSS2 family specs, lazily loaded ONLY when a matching font is configured

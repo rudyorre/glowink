@@ -6,13 +6,14 @@ import {
 import {
   DEFAULT_BASE_FONT_SIZE,
   DEFAULT_FONT_SETTINGS,
-  INTERFACE_FONT_SUGGESTIONS,
   MAX_SLIDER_FONT_SIZE,
   MIN_SLIDER_FONT_SIZE,
-  MONOSPACE_FONT_SUGGESTIONS,
-  TEXT_FONT_SUGGESTIONS,
   fontsEqual,
+  getFontCatalogForRole,
   normalizeFontSettings,
+  parseFontList,
+  type FontCatalogEntry,
+  type FontRole,
   type FontSettings,
 } from "../fonts";
 import {
@@ -68,25 +69,52 @@ export interface SettingsDialogOptions {
   onSave: (payload: SettingsSavePayload) => Promise<void>;
 }
 
-function createFontDatalist(id: string, suggestions: readonly string[]): HTMLDataListElement {
-  const dl = document.createElement("datalist");
-  dl.id = id;
-  for (const font of suggestions) {
-    const opt = document.createElement("option");
-    opt.value = font;
-    dl.appendChild(opt);
-  }
-  return dl;
+interface FontComboboxHandle {
+  wrap: HTMLDivElement;
+  input: HTMLInputElement;
+  setValue: (value: string) => void;
+  isOpen: () => boolean;
+  close: () => void;
 }
 
-function createFontField(opts: {
+interface ComboboxOptionItem {
+  kind: "default" | "catalog" | "custom";
+  value: string;
+  label: string;
+  meta: string;
+  selected: boolean;
+}
+
+const CATEGORY_LABELS: Record<FontCatalogEntry["category"], string> = {
+  sans: "Sans",
+  serif: "Serif",
+  mono: "Mono",
+};
+
+function splitActiveFontSegment(raw: string): { prefix: string; query: string } {
+  const lastComma = raw.lastIndexOf(",");
+  if (lastComma < 0) {
+    return { prefix: "", query: raw.trim() };
+  }
+  const prefix = raw.slice(0, lastComma).trim();
+  const query = raw.slice(lastComma + 1).trim();
+  return { prefix, query };
+}
+
+function createFontCombobox(opts: {
   id: string;
   name: string;
   label: string;
   hint: string;
   placeholder: string;
-  listId: string;
-}): { wrap: HTMLDivElement; input: HTMLInputElement } {
+  defaultOptionLabel: string;
+  role: FontRole;
+  onChange: (value: string) => void;
+  onOpen?: () => void;
+}): FontComboboxHandle {
+  const catalog = getFontCatalogForRole(opts.role);
+  const listboxId = `${opts.id}-listbox`;
+
   const wrap = document.createElement("div");
   wrap.className = "settings-font-field";
 
@@ -95,21 +123,288 @@ function createFontField(opts: {
   labelEl.htmlFor = opts.id;
   labelEl.textContent = opts.label;
 
+  const combobox = document.createElement("div");
+  combobox.className = "font-combobox";
+
+  const inputWrap = document.createElement("div");
+  inputWrap.className = "font-combobox-input-wrap";
+
   const input = document.createElement("input");
   input.type = "text";
   input.id = opts.id;
-  input.className = "input";
+  input.className = "input font-combobox-input";
   input.name = opts.name;
   input.placeholder = opts.placeholder;
   input.autocomplete = "off";
-  input.setAttribute("list", opts.listId);
+  input.spellcheck = false;
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-expanded", "false");
+  input.setAttribute("aria-controls", listboxId);
+
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button";
+  clearBtn.className = "font-combobox-btn font-combobox-clear is-hidden";
+  clearBtn.title = `Reset ${opts.label.toLowerCase()} to default`;
+  clearBtn.setAttribute("aria-label", `Clear ${opts.label.toLowerCase()}`);
+  clearBtn.tabIndex = -1;
+  clearBtn.innerHTML = icons.close;
+
+  const toggleBtn = document.createElement("button");
+  toggleBtn.type = "button";
+  toggleBtn.className = "font-combobox-btn font-combobox-toggle";
+  toggleBtn.title = `Show ${opts.label.toLowerCase()} options`;
+  toggleBtn.setAttribute("aria-label", `Toggle ${opts.label.toLowerCase()} options`);
+  toggleBtn.tabIndex = -1;
+  toggleBtn.innerHTML = icons.chevronDown;
+
+  inputWrap.append(input, clearBtn, toggleBtn);
+
+  const menu = document.createElement("div");
+  menu.id = listboxId;
+  menu.className = "font-combobox-menu is-hidden";
+  menu.setAttribute("role", "listbox");
+  menu.setAttribute("aria-label", `${opts.label} options`);
+
+  combobox.append(inputWrap, menu);
 
   const hintEl = document.createElement("p");
   hintEl.className = "settings-hint";
   hintEl.textContent = opts.hint;
 
-  wrap.append(labelEl, input, hintEl);
-  return { wrap, input };
+  wrap.append(labelEl, combobox, hintEl);
+
+  let open = false;
+  let filterActive = false;
+  let items: ComboboxOptionItem[] = [];
+  let activeIdx = 0;
+
+  const syncClearBtn = () => {
+    clearBtn.classList.toggle("is-hidden", input.value.trim() === "");
+  };
+
+  const buildItems = (): ComboboxOptionItem[] => {
+    const raw = input.value;
+    const { prefix, query } = splitActiveFontSegment(raw);
+    const activeQuery = filterActive ? query.toLowerCase() : "";
+    const currentFamilies = new Set(parseFontList(raw).map((f) => f.toLowerCase()));
+    const result: ComboboxOptionItem[] = [];
+
+    if (!prefix && (!activeQuery || opts.defaultOptionLabel.toLowerCase().includes(activeQuery) || "default".includes(activeQuery))) {
+      result.push({
+        kind: "default",
+        value: "",
+        label: opts.defaultOptionLabel,
+        meta: "Default",
+        selected: currentFamilies.size === 0,
+      });
+    }
+
+    for (const entry of catalog) {
+      if (activeQuery && !entry.name.toLowerCase().includes(activeQuery)) {
+        continue;
+      }
+      result.push({
+        kind: "catalog",
+        value: entry.name,
+        label: entry.name,
+        meta: entry.source === "system" ? `${CATEGORY_LABELS[entry.category]} · Local` : CATEGORY_LABELS[entry.category],
+        selected: currentFamilies.has(entry.name.toLowerCase()),
+      });
+    }
+
+    if (activeQuery) {
+      const exactMatch = catalog.some((e) => e.name.toLowerCase() === activeQuery);
+      if (!exactMatch) {
+        result.push({
+          kind: "custom",
+          value: query,
+          label: `Use "${query}"`,
+          meta: "Local font",
+          selected: false,
+        });
+      }
+    }
+
+    return result;
+  };
+
+  const renderMenu = () => {
+    menu.innerHTML = "";
+    if (items.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "font-combobox-empty";
+      empty.textContent = "No matching fonts. Press Enter to use a local font name.";
+      menu.appendChild(empty);
+      input.removeAttribute("aria-activedescendant");
+      return;
+    }
+
+    activeIdx = Math.max(0, Math.min(activeIdx, items.length - 1));
+    items.forEach((item, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.id = `${listboxId}-opt-${idx}`;
+      btn.className = `font-combobox-option${idx === activeIdx ? " is-active" : ""}${item.selected ? " is-selected" : ""}`;
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", String(item.selected));
+      btn.dataset.fontValue = item.value;
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "font-combobox-name";
+      nameEl.textContent = item.label;
+
+      const metaEl = document.createElement("span");
+      metaEl.className = "font-combobox-meta";
+      metaEl.textContent = item.selected ? `✓ ${item.meta}` : item.meta;
+
+      btn.append(nameEl, metaEl);
+      btn.addEventListener("mouseenter", () => {
+        activeIdx = idx;
+        syncActiveHighlight(false);
+      });
+      // Prevent blur on input so click always fires cleanly.
+      btn.addEventListener("mousedown", (e) => e.preventDefault());
+      btn.addEventListener("click", () => selectItem(item));
+      menu.appendChild(btn);
+    });
+    input.setAttribute("aria-activedescendant", `${listboxId}-opt-${activeIdx}`);
+  };
+
+  const syncActiveHighlight = (scroll = true) => {
+    const rows = menu.querySelectorAll<HTMLElement>(".font-combobox-option");
+    rows.forEach((el, idx) => {
+      el.classList.toggle("is-active", idx === activeIdx);
+      if (scroll && idx === activeIdx && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "nearest" });
+      }
+    });
+    if (rows[activeIdx]) {
+      input.setAttribute("aria-activedescendant", rows[activeIdx].id);
+    }
+  };
+
+  const closeMenu = () => {
+    if (!open) return;
+    open = false;
+    filterActive = false;
+    menu.classList.add("is-hidden");
+    combobox.classList.remove("is-open");
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+  };
+
+  const openMenu = (filter: boolean) => {
+    filterActive = filter;
+    items = buildItems();
+    const selectedIdx = items.findIndex((item) => item.selected);
+    activeIdx = !filter && selectedIdx >= 0 ? selectedIdx : 0;
+    if (!open) {
+      opts.onOpen?.();
+      open = true;
+      menu.classList.remove("is-hidden");
+      combobox.classList.add("is-open");
+      input.setAttribute("aria-expanded", "true");
+    }
+    renderMenu();
+    if (typeof menu.scrollIntoView === "function") {
+      menu.scrollIntoView({ block: "nearest" });
+    }
+  };
+
+  const selectItem = (item: ComboboxOptionItem) => {
+    let nextValue = "";
+    if (item.kind !== "default") {
+      const { prefix } = splitActiveFontSegment(input.value);
+      nextValue = prefix && filterActive ? `${prefix}, ${item.value}` : item.value;
+    }
+    input.value = nextValue;
+    syncClearBtn();
+    opts.onChange(nextValue);
+    closeMenu();
+  };
+
+  input.addEventListener("focus", () => {
+    openMenu(false);
+  });
+
+  input.addEventListener("click", () => {
+    if (!open) {
+      openMenu(false);
+    }
+  });
+
+  input.addEventListener("input", () => {
+    syncClearBtn();
+    opts.onChange(input.value);
+    openMenu(true);
+  });
+
+  input.addEventListener("blur", () => {
+    closeMenu();
+  });
+
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!open) {
+        openMenu(false);
+      } else if (items.length > 0) {
+        activeIdx = (activeIdx + 1) % items.length;
+        syncActiveHighlight(true);
+      }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) {
+        openMenu(false);
+      } else if (items.length > 0) {
+        activeIdx = (activeIdx - 1 + items.length) % items.length;
+        syncActiveHighlight(true);
+      }
+    } else if (e.key === "Enter" && open) {
+      e.preventDefault();
+      const target = items[activeIdx];
+      if (target) {
+        selectItem(target);
+      } else {
+        closeMenu();
+      }
+    } else if (e.key === "Escape" && open) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMenu();
+    }
+  });
+
+  toggleBtn.addEventListener("mousedown", (e) => e.preventDefault());
+  toggleBtn.addEventListener("click", () => {
+    if (open) {
+      closeMenu();
+    } else {
+      input.focus();
+      openMenu(false);
+    }
+  });
+
+  clearBtn.addEventListener("mousedown", (e) => e.preventDefault());
+  clearBtn.addEventListener("click", () => {
+    input.value = "";
+    syncClearBtn();
+    opts.onChange("");
+    input.focus();
+    openMenu(false);
+  });
+
+  return {
+    wrap,
+    input,
+    setValue(value: string) {
+      input.value = value;
+      syncClearBtn();
+    },
+    isOpen: () => open,
+    close: closeMenu,
+  };
 }
 
 function createToggleRow(
@@ -472,36 +767,70 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     fontGroupHint.textContent =
       "Saved to .obsidian/appearance.json. Previews live as you edit; Cancel reverts.";
 
-    const interfaceList = createFontDatalist("glowink-fonts-interface", INTERFACE_FONT_SUGGESTIONS);
-    const textList = createFontDatalist("glowink-fonts-text", TEXT_FONT_SUGGESTIONS);
-    const monoList = createFontDatalist("glowink-fonts-mono", MONOSPACE_FONT_SUGGESTIONS);
+    const fontComboboxes: FontComboboxHandle[] = [];
+    const closeAllFontComboboxes = (except?: FontComboboxHandle): boolean => {
+      let closedAny = false;
+      for (const cb of fontComboboxes) {
+        if (cb !== except && cb.isOpen()) {
+          cb.close();
+          closedAny = true;
+        }
+      }
+      return closedAny;
+    };
 
-    const interfaceFontField = createFontField({
+    const previewDraftFonts = () => {
+      sizeBadge.textContent = `${draftFonts.baseFontSize}px`;
+      opts.onPreviewFonts?.(normalizeFontSettings(draftFonts));
+      syncSaveButton();
+    };
+
+    const interfaceFontField = createFontCombobox({
       id: "settings-font-interface",
       name: "interfaceFontFamily",
       label: "Interface font",
       hint: "Base font for the interface. Comma-separated fallbacks supported.",
       placeholder: "Default (system UI)",
-      listId: interfaceList.id,
+      defaultOptionLabel: "Default (system UI)",
+      role: "interface",
+      onOpen: () => closeAllFontComboboxes(interfaceFontField),
+      onChange: (value) => {
+        draftFonts = { ...draftFonts, interfaceFontFamily: value };
+        previewDraftFonts();
+      },
     });
 
-    const textFontField = createFontField({
+    const textFontField = createFontCombobox({
       id: "settings-font-text",
       name: "textFontFamily",
       label: "Text font",
       hint: "Font for editing and reading views. Inherits interface font when blank.",
       placeholder: "Default (inherits interface font)",
-      listId: textList.id,
+      defaultOptionLabel: "Default (inherits interface font)",
+      role: "text",
+      onOpen: () => closeAllFontComboboxes(textFontField),
+      onChange: (value) => {
+        draftFonts = { ...draftFonts, textFontFamily: value };
+        previewDraftFonts();
+      },
     });
 
-    const monoFontField = createFontField({
+    const monoFontField = createFontCombobox({
       id: "settings-font-monospace",
       name: "monospaceFontFamily",
       label: "Monospace font",
       hint: "Font for code blocks, inline code, and frontmatter.",
       placeholder: "Default (system monospace)",
-      listId: monoList.id,
+      defaultOptionLabel: "Default (system monospace)",
+      role: "monospace",
+      onOpen: () => closeAllFontComboboxes(monoFontField),
+      onChange: (value) => {
+        draftFonts = { ...draftFonts, monospaceFontFamily: value };
+        previewDraftFonts();
+      },
     });
+
+    fontComboboxes.push(interfaceFontField, textFontField, monoFontField);
 
     const sizeWrap = document.createElement("div");
     sizeWrap.className = "settings-font-field";
@@ -544,9 +873,9 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     fontPreview.append(fontPreviewText, fontPreviewCode);
 
     const syncFontInputs = () => {
-      interfaceFontField.input.value = draftFonts.interfaceFontFamily;
-      textFontField.input.value = draftFonts.textFontFamily;
-      monoFontField.input.value = draftFonts.monospaceFontFamily;
+      interfaceFontField.setValue(draftFonts.interfaceFontFamily);
+      textFontField.setValue(draftFonts.textFontFamily);
+      monoFontField.setValue(draftFonts.monospaceFontFamily);
       const minBound = Math.min(MIN_SLIDER_FONT_SIZE, draftFonts.baseFontSize);
       const maxBound = Math.max(MAX_SLIDER_FONT_SIZE, draftFonts.baseFontSize);
       sizeInput.min = String(minBound);
@@ -555,24 +884,6 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       sizeBadge.textContent = `${draftFonts.baseFontSize}px`;
     };
 
-    const previewDraftFonts = () => {
-      sizeBadge.textContent = `${draftFonts.baseFontSize}px`;
-      opts.onPreviewFonts?.(normalizeFontSettings(draftFonts));
-      syncSaveButton();
-    };
-
-    interfaceFontField.input.addEventListener("input", () => {
-      draftFonts = { ...draftFonts, interfaceFontFamily: interfaceFontField.input.value };
-      previewDraftFonts();
-    });
-    textFontField.input.addEventListener("input", () => {
-      draftFonts = { ...draftFonts, textFontFamily: textFontField.input.value };
-      previewDraftFonts();
-    });
-    monoFontField.input.addEventListener("input", () => {
-      draftFonts = { ...draftFonts, monospaceFontFamily: monoFontField.input.value };
-      previewDraftFonts();
-    });
     sizeInput.addEventListener("input", () => {
       const parsed = Number.parseInt(sizeInput.value, 10);
       draftFonts = {
@@ -582,6 +893,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       previewDraftFonts();
     });
     resetFontsBtn.addEventListener("click", () => {
+      closeAllFontComboboxes();
       draftFonts = { ...DEFAULT_FONT_SETTINGS };
       syncFontInputs();
       previewDraftFonts();
@@ -590,9 +902,6 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     fontGroup.append(
       fontHeaderRow,
       fontGroupHint,
-      interfaceList,
-      textList,
-      monoList,
       interfaceFontField.wrap,
       textFontField.wrap,
       monoFontField.wrap,
@@ -888,6 +1197,12 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
           renderHotkeyPills();
           syncSaveButton();
         }
+        return;
+      }
+
+      if (e.key === "Escape" && closeAllFontComboboxes()) {
+        e.preventDefault();
+        e.stopPropagation();
         return;
       }
 

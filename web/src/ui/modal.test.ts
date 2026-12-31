@@ -441,4 +441,87 @@ describe("Quick Switcher modal", () => {
       }),
     );
   });
+
+  it("opens full font combobox list on focus/click, filters as you type, supports comma fallbacks, and handles keyboard navigation", async () => {
+    const onPreviewFonts = vi.fn();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const promise = openSettingsDialog({
+      activeVault: "",
+      vimMode: true,
+      showLineNumber: true,
+      initialTab: "appearance",
+      fonts: {
+        interfaceFontFamily: "Source Code Pro",
+        textFontFamily: "",
+        monospaceFontFamily: "",
+        baseFontSize: 16,
+      },
+      configs: [
+        {
+          vault: "",
+          label: "vault",
+          enabled: true,
+          folder: "",
+          format: "YYYY-MM-DD",
+          template: "",
+          hasCustomConfig: false,
+        },
+      ],
+      onPreviewFonts,
+      onSave,
+    });
+
+    const ifaceInput = document.querySelector<HTMLInputElement>('input[name="interfaceFontFamily"]')!;
+    const ifaceMenu = document.querySelector<HTMLElement>("#settings-font-interface-listbox")!;
+
+    // Focusing an already-populated input opens the dropdown showing ALL options (not filtered to 1 item)
+    ifaceInput.dispatchEvent(new FocusEvent("focus"));
+    expect(ifaceMenu.classList.contains("is-hidden")).toBe(false);
+    const allOptions = ifaceMenu.querySelectorAll(".font-combobox-option");
+    expect(allOptions.length).toBeGreaterThan(25);
+    expect(ifaceMenu.querySelector('.font-combobox-option.is-selected[data-font-value="Source Code Pro"]')).not.toBeNull();
+
+    // Pressing Escape closes the dropdown without closing the Settings modal
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(ifaceMenu.classList.contains("is-hidden")).toBe(true);
+    expect(document.querySelector(".settings-modal")).not.toBeNull();
+
+    // Clicking the input re-opens all options
+    ifaceInput.click();
+    expect(ifaceMenu.classList.contains("is-hidden")).toBe(false);
+
+    // Typing a comma-separated fallback filters on the trailing segment and Enter selects without submitting Settings
+    ifaceInput.value = "Source Code Pro, jet";
+    ifaceInput.dispatchEvent(new Event("input"));
+    const filtered = Array.from(ifaceMenu.querySelectorAll<HTMLElement>(".font-combobox-option"));
+    expect(filtered.map((el) => el.dataset.fontValue)).toContain("JetBrains Mono");
+
+    ifaceInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(ifaceInput.value).toBe("Source Code Pro, JetBrains Mono");
+    expect(ifaceMenu.classList.contains("is-hidden")).toBe(true);
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Inline clear button resets just that field to default ("")
+    const clearBtn = ifaceInput.parentElement!.querySelector<HTMLButtonElement>(".font-combobox-clear")!;
+    expect(clearBtn.classList.contains("is-hidden")).toBe(false);
+    clearBtn.click();
+    expect(ifaceInput.value).toBe("");
+    expect(onPreviewFonts).toHaveBeenLastCalledWith({
+      interfaceFontFamily: "",
+      textFontFamily: "",
+      monospaceFontFamily: "",
+      baseFontSize: 16,
+    });
+
+    // Typing an unlisted local font offers "Use ..." custom option
+    ifaceInput.value = "Maple Mono";
+    ifaceInput.dispatchEvent(new Event("input"));
+    expect(ifaceMenu.textContent).toContain('Use "Maple Mono"');
+
+    // Close modal cleanly via Escape (first closes dropdown, second closes modal)
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(ifaceMenu.classList.contains("is-hidden")).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await expect(promise).resolves.toBe(false);
+  });
 });

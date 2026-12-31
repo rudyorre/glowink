@@ -437,6 +437,136 @@
   margin-top: 4px;
 }
 
+.font-combobox {
+  position: relative;
+}
+
+.font-combobox-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.font-combobox-input {
+  padding-right: 54px;
+}
+
+.font-combobox-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, transform 0.15s;
+}
+
+.font-combobox-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.font-combobox-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.font-combobox-toggle {
+  right: 5px;
+}
+
+.font-combobox.is-open .font-combobox-toggle {
+  transform: translateY(-50%) rotate(180deg);
+  color: var(--accent);
+}
+
+.font-combobox-clear {
+  right: 29px;
+}
+
+.font-combobox-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  max-height: 216px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-md);
+}
+
+.font-combobox-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.1s;
+}
+
+.font-combobox-option.is-active {
+  background: var(--bg-hover);
+}
+
+.font-combobox-option.is-selected {
+  background: var(--accent-soft);
+}
+
+.font-combobox-option.is-selected.is-active {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-ring);
+}
+
+.font-combobox-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.font-combobox-option.is-selected .font-combobox-name {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.font-combobox-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.font-combobox-option.is-selected .font-combobox-meta {
+  color: var(--accent);
+}
+
+.font-combobox-empty {
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
 .settings-slider-header {
   display: flex;
   align-items: center;
