@@ -757,26 +757,47 @@ details.callout > summary.callout-title {
 
 .cm-lp-fm-row {
   display: grid;
-  grid-template-columns: minmax(88px, 148px) minmax(0, 1fr);
-  align-items: baseline;
-  gap: 6px 12px;
-  padding: 4px 12px;
+  grid-template-columns: minmax(88px, 148px) minmax(0, 1fr) 24px;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 3px 8px 3px 12px;
   font-size: 13px;
   line-height: 1.5;
-  cursor: pointer;
   transition: background 0.1s;
 }
 
-.cm-lp-fm-row:hover {
+.cm-lp-fm-row:hover,
+.cm-lp-fm-row:focus-within {
   background: var(--bg-hover);
 }
 
 .cm-lp-fm-key {
+  min-width: 0;
   color: var(--text-muted);
   font-weight: 500;
+}
+
+.cm-lp-fm-key-btn {
+  display: block;
+  width: 100%;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s;
+}
+
+.cm-lp-fm-key-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-active);
 }
 
 .cm-lp-fm-val {
@@ -786,16 +807,144 @@ details.callout > summary.callout-title {
   overflow-wrap: anywhere;
 }
 
+.cm-lp-fm-val-btn {
+  display: block;
+  width: 100%;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.cm-lp-fm-val-btn:hover {
+  background: var(--bg-active);
+}
+
+.cm-lp-fm-link-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cm-lp-fm-val-edit-btn,
+.cm-lp-fm-remove-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.12s, color 0.12s, background 0.12s;
+}
+
+.cm-lp-fm-row:hover .cm-lp-fm-val-edit-btn,
+.cm-lp-fm-row:focus-within .cm-lp-fm-val-edit-btn,
+.cm-lp-fm-row:hover .cm-lp-fm-remove-btn,
+.cm-lp-fm-row:focus-within .cm-lp-fm-remove-btn {
+  opacity: 0.72;
+}
+
+.cm-lp-fm-val-edit-btn:hover {
+  opacity: 1;
+  color: var(--accent);
+  background: var(--bg-active);
+}
+
+.cm-lp-fm-remove-btn:hover {
+  opacity: 1;
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.cm-lp-fm-val-edit-btn svg,
+.cm-lp-fm-remove-btn svg,
+.cm-lp-fm-add-cancel svg {
+  width: 13px;
+  height: 13px;
+}
+
+.cm-lp-fm-input {
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  background: var(--bg-canvas);
+  border: 1px solid var(--accent);
+  border-radius: 5px;
+  padding: 2px 6px;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
+  max-width: 100%;
+}
+
+.cm-lp-fm-input.is-invalid {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 2px var(--danger-bg);
+}
+
+.cm-lp-fm-key-input,
+.cm-lp-fm-text-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.cm-lp-fm-date-input {
+  border-color: transparent;
+  box-shadow: none;
+  background: transparent;
+  padding: 1px 4px;
+  margin-left: -4px;
+  cursor: pointer;
+}
+
+.cm-lp-fm-date-input:hover {
+  border-color: var(--border);
+  background: var(--bg-canvas);
+}
+
+.cm-lp-fm-date-input:focus {
+  border-color: var(--accent);
+  background: var(--bg-canvas);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
 .cm-lp-fm-chips {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 4px;
+}
+
+.cm-lp-fm-chip-group {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  padding-right: 3px;
+  max-width: 100%;
 }
 
 .cm-lp-fm-chip {
   display: inline-flex;
   align-items: center;
-  padding: 1px 8px;
+  gap: 4px;
+  padding: 1px 6px 1px 8px;
   border-radius: 999px;
   border: none;
   background: var(--bg-hover);
@@ -808,7 +957,8 @@ details.callout > summary.callout-title {
 }
 
 .cm-lp-fm-chip.is-tag {
-  background: var(--accent-soft);
+  padding: 1px 4px 1px 8px;
+  background: transparent;
   color: var(--accent);
   font-weight: 500;
   cursor: pointer;
@@ -816,7 +966,78 @@ details.callout > summary.callout-title {
 }
 
 .cm-lp-fm-chip.is-tag:hover {
-  filter: brightness(0.94);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.cm-lp-fm-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.55;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+
+.cm-lp-fm-chip-remove svg {
+  width: 10px;
+  height: 10px;
+}
+
+.cm-lp-fm-chip-remove:hover {
+  opacity: 1;
+  background: var(--bg-active);
+  color: var(--danger);
+}
+
+.cm-lp-fm-chip-input {
+  flex: 1 1 56px;
+  min-width: 44px;
+  width: 56px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  padding: 1px 5px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.cm-lp-fm-chip-input::placeholder {
+  color: var(--text-faint);
+}
+
+.cm-lp-fm-chip-input:hover {
+  border-color: var(--border);
+}
+
+.cm-lp-fm-chip-input:focus {
+  border-color: var(--accent);
+  background: var(--bg-canvas);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.cm-lp-fm-bool-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.cm-lp-fm-checkbox {
+  margin: 0;
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 .cm-lp-fm-bool {
@@ -844,12 +1065,124 @@ details.callout > summary.callout-title {
   font-size: 12.5px;
   color: var(--text-faint);
   font-style: italic;
+}
+
+.cm-lp-fm-footer {
+  border-top: 1px solid var(--border-subtle);
+  padding: 4px 8px;
+}
+
+.cm-lp-fm-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 3px 6px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s;
+}
+
+.cm-lp-fm-add-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.cm-lp-fm-add-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.cm-lp-fm-add-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+}
+
+.cm-lp-fm-add-key {
+  flex: 1 1 110px;
+  min-width: 96px;
+  border-color: var(--border);
+  box-shadow: none;
+}
+
+.cm-lp-fm-add-key:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.cm-lp-fm-type-select {
+  flex: 0 0 auto;
+  border-color: var(--border);
+  box-shadow: none;
+  padding: 2px 6px;
   cursor: pointer;
 }
 
-.cm-lp-fm-empty-row:hover {
-  background: var(--bg-hover);
+.cm-lp-fm-type-select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.cm-lp-fm-add-val-host {
+  flex: 1 1 130px;
+  min-width: 100px;
+  display: flex;
+  align-items: center;
+}
+
+.cm-lp-fm-add-val {
+  width: 100%;
+  box-sizing: border-box;
+  border-color: var(--border);
+  box-shadow: none;
+}
+
+.cm-lp-fm-add-val:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.cm-lp-fm-add-confirm {
+  border: none;
+  border-radius: 5px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  padding: 3px 10px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.12s;
+}
+
+.cm-lp-fm-add-confirm:hover {
+  filter: brightness(1.06);
+}
+
+.cm-lp-fm-add-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
   color: var(--text-muted);
+  cursor: pointer;
+}
+
+.cm-lp-fm-add-cancel:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
 
 .cm-lp-fm-link {

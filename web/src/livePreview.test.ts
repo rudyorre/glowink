@@ -235,11 +235,9 @@ describe("CodeMirror Live Preview & Interactive TableWidget", () => {
     host.querySelector<HTMLButtonElement>(".cm-lp-fm-toggle")!.click();
     expect(host.querySelector(".cm-lp-fm-body")).not.toBeNull();
 
-    // Clicking a property row reveals raw YAML with cursor on that field's line
-    const statusRow = host.querySelector<HTMLElement>(
-      '.cm-lp-fm-row[data-fm-key="status"]',
-    )!;
-    statusRow.click();
+    // Clicking </> reveals raw YAML with cursor inside frontmatter
+    const editYamlBtn = host.querySelector<HTMLButtonElement>(".cm-lp-fm-edit-btn")!;
+    editYamlBtn.click();
     expect(host.querySelector(".cm-lp-frontmatter")).toBeNull();
     const curLine = view.state.doc.lineAt(view.state.selection.main.head);
     expect(curLine.text).toBe("status: active");
@@ -247,6 +245,119 @@ describe("CodeMirror Live Preview & Interactive TableWidget", () => {
     // Moving cursor back into body restores the Properties card
     view.dispatch({ selection: { anchor: view.state.doc.length } });
     expect(host.querySelector(".cm-lp-frontmatter")).not.toBeNull();
+
+    view.destroy();
+  });
+
+  it("supports inline editing, toggling, adding, renaming, and removing frontmatter properties in Live Preview", () => {
+    const doc = [
+      "---",
+      "# keep comment",
+      "kanban-plugin: board",
+      "status: active",
+      "tags: [work, project/glowink]",
+      "aliases:",
+      '  - "Glowink App"',
+      "  - Notes",
+      "published: true",
+      "date: 2026-12-31",
+      "summary: |",
+      "  Multi-line text",
+      "---",
+      "",
+      "# Note body",
+    ].join("\n");
+
+    const { view, host } = createLiveView(doc);
+
+    // 1. Edit scalar value inline
+    host
+      .querySelector<HTMLButtonElement>('.cm-lp-fm-row[data-fm-key="status"] .cm-lp-fm-val-btn')!
+      .click();
+    const statusInput = host.querySelector<HTMLInputElement>(
+      '.cm-lp-fm-row[data-fm-key="status"] .cm-lp-fm-text-input',
+    )!;
+    expect(statusInput).not.toBeNull();
+    statusInput.value = "done";
+    statusInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(view.state.doc.toString()).toContain("status: done");
+    expect(host.querySelector(".cm-lp-frontmatter")).not.toBeNull();
+
+    // 2. Toggle boolean checkbox inline
+    const pubCb = host.querySelector<HTMLInputElement>(
+      '.cm-lp-fm-row[data-fm-key="published"] .cm-lp-fm-checkbox',
+    )!;
+    expect(pubCb.checked).toBe(true);
+    pubCb.checked = false;
+    pubCb.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(view.state.doc.toString()).toContain("published: false");
+
+    // 3. Add and remove tag chips (preserving flow-list format)
+    const tagInput = host.querySelector<HTMLInputElement>(
+      '.cm-lp-fm-row[data-fm-key="tags"] .cm-lp-fm-chip-input',
+    )!;
+    tagInput.value = "#urgent";
+    tagInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(view.state.doc.toString()).toContain("tags: [work, project/glowink, urgent]");
+
+    host
+      .querySelector<HTMLButtonElement>(
+        '.cm-lp-fm-row[data-fm-key="tags"] .cm-lp-fm-chip-remove[aria-label="Remove #work"]',
+      )!
+      .click();
+    expect(view.state.doc.toString()).toContain("tags: [project/glowink, urgent]");
+
+    // 4. Edit ISO date inline
+    const dateInput = host.querySelector<HTMLInputElement>(
+      '.cm-lp-fm-row[data-fm-key="date"] .cm-lp-fm-date-input',
+    )!;
+    expect(dateInput.value).toBe("2026-12-31");
+    dateInput.value = "2027-01-15";
+    dateInput.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(view.state.doc.toString()).toContain("date: 2027-01-15");
+
+    // 5. Rename a property key inline
+    host
+      .querySelector<HTMLButtonElement>('.cm-lp-fm-row[data-fm-key="status"] .cm-lp-fm-key-btn')!
+      .click();
+    const keyInput = host.querySelector<HTMLInputElement>(
+      '.cm-lp-fm-row[data-fm-key="status"] .cm-lp-fm-key-input',
+    )!;
+    keyInput.value = "state";
+    keyInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(view.state.doc.toString()).toContain("state: done");
+    expect(view.state.doc.toString()).not.toContain("status: done");
+
+    // 6. Add a new boolean property (auto-inferred for "private")
+    host.querySelector<HTMLButtonElement>(".cm-lp-fm-add-btn")!.click();
+    const addKey = host.querySelector<HTMLInputElement>(".cm-lp-fm-add-key")!;
+    addKey.value = "private";
+    addKey.dispatchEvent(new Event("input", { bubbles: true }));
+    const typeSelect = host.querySelector<HTMLSelectElement>(".cm-lp-fm-type-select")!;
+    expect(typeSelect.value).toBe("boolean");
+    host.querySelector<HTMLButtonElement>(".cm-lp-fm-add-confirm")!.click();
+    expect(view.state.doc.toString()).toContain("private: true\n---");
+
+    // 7. Remove a block-list property cleanly
+    host
+      .querySelector<HTMLButtonElement>(
+        '.cm-lp-fm-row[data-fm-key="aliases"] .cm-lp-fm-remove-btn',
+      )!
+      .click();
+    expect(view.state.doc.toString()).not.toContain("aliases:");
+    expect(view.state.doc.toString()).not.toContain("Glowink App");
+
+    // Comments, plugin key, and multi-line block scalar remained intact
+    const finalDoc = view.state.doc.toString();
+    expect(finalDoc).toContain("# keep comment\nkanban-plugin: board");
+    expect(finalDoc).toContain("summary: |\n  Multi-line text");
+
+    // 8. Clicking complex multi-line block scalar jumps cleanly to raw YAML
+    host
+      .querySelector<HTMLButtonElement>('.cm-lp-fm-row[data-fm-key="summary"] .cm-lp-fm-complex')!
+      .click();
+    expect(host.querySelector(".cm-lp-frontmatter")).toBeNull();
+    expect(view.state.doc.lineAt(view.state.selection.main.head).text).toBe("summary: |");
 
     view.destroy();
   });
