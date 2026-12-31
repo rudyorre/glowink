@@ -995,7 +995,11 @@ export class NoteEditor {
 
   flushTableEdits(): void {
     const active = document.activeElement as HTMLElement | null;
-    if (active && active.classList.contains("cm-table-cell") && this.view.dom.contains(active)) {
+    if (
+      active &&
+      (active.classList.contains("cm-table-cell") || active.classList.contains("cm-lp-fm-input")) &&
+      this.view.dom.contains(active)
+    ) {
       active.blur();
     }
   }

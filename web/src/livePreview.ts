@@ -14,7 +14,35 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import { assetUrl } from "./api";
+import {
+  buildAddPropertyChange,
+  buildRemoveFieldChange,
+  buildRenameKeyChange,
+  buildUpdateFieldChange,
+  defaultBooleanForKey,
+  extractListItems,
+  extractTagItems,
+  findFrontmatterRange,
+  inferNewPropertyType,
+  initialCursorAfterFrontmatter,
+  isIsoDateScalar,
+  isListPropertyKey,
+  isTagPropertyKey,
+  type DocChangeSpec,
+  type FrontmatterField,
+  type FrontmatterRange,
+  type FrontmatterValue,
+  type NewPropertyType,
+} from "./frontmatter";
 import { icons } from "./icons";
+
+export {
+  findFrontmatterRange,
+  initialCursorAfterFrontmatter,
+  type FrontmatterField,
+  type FrontmatterRange,
+  type FrontmatterValue,
+};
 import {
   createWikilinkResolver,
   isImagePath,
@@ -53,262 +81,9 @@ function getActiveLines(state: EditorState): Set<number> {
   return active;
 }
 
-export type FrontmatterValue =
-  | { kind: "empty" }
-  | { kind: "boolean"; value: boolean }
-  | { kind: "scalar"; value: string }
-  | { kind: "list"; items: string[] };
-
-export interface FrontmatterField {
-  key: string;
-  value: FrontmatterValue;
-  lineFrom: number;
-  lineTo: number;
-}
-
-export interface FrontmatterRange {
-  from: number;
-  to: number;
-  endLine: number;
-  raw: string;
-  fields: FrontmatterField[];
-}
-
 export const setFrontmatterCollapsedEffect = StateEffect.define<boolean>();
 /** Dispatched when the vault file index or current note links change so resolved/unresolved link decorations refresh live. */
 export const refreshLinksEffect = StateEffect.define<void>();
-
-function tryUnquoteYamlScalar(raw: string): { quoted: boolean; value: string } {
-  const s = raw.trim();
-  if (s.length >= 2 && s[0] === '"' && s[s.length - 1] === '"') {
-    try {
-      return { quoted: true, value: String(JSON.parse(s)) };
-    } catch {
-      return { quoted: false, value: s };
-    }
-  }
-  if (s.length >= 2 && s[0] === "'" && s[s.length - 1] === "'") {
-    const inner = s.slice(1, -1);
-    if (!inner.replace(/''/g, "").includes("'")) {
-      return { quoted: true, value: inner.replace(/''/g, "'") };
-    }
-  }
-  return { quoted: false, value: s };
-}
-
-function unquoteYamlScalar(raw: string): string {
-  return tryUnquoteYamlScalar(raw).value;
-}
-
-function parseYamlScalarValue(raw: string): FrontmatterValue {
-  const trimmed = raw.trim();
-  if (!trimmed) return { kind: "empty" };
-  const { quoted, value } = tryUnquoteYamlScalar(trimmed);
-  if (quoted) {
-    return value ? { kind: "scalar", value } : { kind: "empty" };
-  }
-  const lower = trimmed.toLowerCase();
-  if (lower === "true") return { kind: "boolean", value: true };
-  if (lower === "false") return { kind: "boolean", value: false };
-  if (lower === "null" || lower === "~") return { kind: "empty" };
-  return { kind: "scalar", value: trimmed };
-}
-
-function parseYamlFlowList(inner: string): string[] {
-  const trimmed = inner.trim();
-  if (!trimmed) return [];
-  const items: string[] = [];
-  let cur = "";
-  let quote: '"' | "'" | "" = "";
-  let escaped = false;
-
-  const flush = () => {
-    const piece = cur.trim();
-    if (piece) {
-      const val = unquoteYamlScalar(piece);
-      if (val) items.push(val);
-    }
-    cur = "";
-  };
-
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i];
-    if (escaped) {
-      cur += ch;
-      escaped = false;
-      continue;
-    }
-    if (quote) {
-      if (ch === "\\" && quote === '"') {
-        escaped = true;
-      } else if (ch === quote) {
-        quote = "";
-      }
-      cur += ch;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      cur += ch;
-      continue;
-    }
-    if (ch === ",") {
-      flush();
-      continue;
-    }
-    cur += ch;
-  }
-  flush();
-  return items;
-}
-
-/**
- * Returns the CodeMirror document offset of the first line after YAML frontmatter,
- * or 0 if the document has no closed frontmatter or no body line following it.
- */
-export function initialCursorAfterFrontmatter(content: string): number {
-  const lines = content.split(/\r\n?|\n/);
-  if (lines.length < 3 || !/^\uFEFF?---[ \t]*$/.test(lines[0])) return 0;
-  let offset = lines[0].length + 1;
-  for (let i = 1; i < lines.length; i++) {
-    offset += lines[i].length + 1;
-    if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[i])) {
-      return i + 1 < lines.length ? offset : 0;
-    }
-  }
-  return 0;
-}
-
-export function findFrontmatterRange(state: EditorState): FrontmatterRange | null {
-  if (state.doc.lines < 2) return null;
-  const first = state.doc.line(1);
-  if (!/^\uFEFF?---[ \t]*$/.test(first.text)) return null;
-
-  let endLine = -1;
-  for (let ln = 2; ln <= state.doc.lines; ln++) {
-    if (/^(?:---|\.\.\.)[ \t]*$/.test(state.doc.line(ln).text)) {
-      endLine = ln;
-      break;
-    }
-  }
-  if (endLine === -1) return null;
-
-  const fields: FrontmatterField[] = [];
-  let pending: {
-    key: string;
-    lineFrom: number;
-    lineTo: number;
-    mode: "unknown" | "list" | "block-scalar" | "nested";
-    items: string[];
-  } | null = null;
-
-  const flushPending = () => {
-    if (!pending) return;
-    let value: FrontmatterValue;
-    if (pending.mode === "list") {
-      value =
-        pending.items.length > 0
-          ? { kind: "list", items: pending.items }
-          : { kind: "empty" };
-    } else if (pending.mode === "block-scalar") {
-      const text = pending.items.join(" ").trim();
-      value = text ? { kind: "scalar", value: text } : { kind: "empty" };
-    } else if (pending.mode === "nested") {
-      const text = pending.items.join(", ").trim();
-      value = text ? { kind: "scalar", value: text } : { kind: "empty" };
-    } else {
-      value = { kind: "empty" };
-    }
-    fields.push({
-      key: pending.key,
-      value,
-      lineFrom: pending.lineFrom,
-      lineTo: pending.lineTo,
-    });
-    pending = null;
-  };
-
-  for (let ln = 2; ln < endLine; ln++) {
-    const line = state.doc.line(ln);
-    const rawLine = line.text;
-    const trimmed = rawLine.trim();
-    const isIndented = rawLine.startsWith(" ") || rawLine.startsWith("\t");
-
-    if (!trimmed || (!isIndented && trimmed.startsWith("#"))) continue;
-
-    if (pending) {
-      if (pending.mode === "block-scalar" && isIndented) {
-        pending.items.push(trimmed);
-        continue;
-      }
-      if (
-        (pending.mode === "unknown" || pending.mode === "list") &&
-        (trimmed.startsWith("- ") || trimmed === "-")
-      ) {
-        pending.mode = "list";
-        const itemRaw = trimmed.length > 2 ? trimmed.slice(2).trim() : "";
-        const item = unquoteYamlScalar(itemRaw);
-        if (item) pending.items.push(item);
-        continue;
-      }
-      if (isIndented) {
-        if (trimmed.startsWith("#")) continue;
-        if (pending.mode === "unknown" || pending.mode === "nested") {
-          pending.mode = "nested";
-          pending.items.push(trimmed);
-        }
-        continue;
-      }
-    }
-
-    if (isIndented) continue;
-    flushPending();
-
-    if (rawLine.startsWith("-")) continue;
-    const colon = rawLine.indexOf(":");
-    if (colon <= 0) continue;
-    const key = unquoteYamlScalar(rawLine.slice(0, colon));
-    if (!key) continue;
-
-    const valStr = rawLine.slice(colon + 1).trim();
-    if (!valStr) {
-      pending = { key, lineFrom: line.from, lineTo: line.to, mode: "unknown", items: [] };
-      continue;
-    }
-    if (/^[|>][+-]?\d*$/.test(valStr)) {
-      pending = { key, lineFrom: line.from, lineTo: line.to, mode: "block-scalar", items: [] };
-      continue;
-    }
-    if (valStr.startsWith("[") && valStr.endsWith("]")) {
-      const items = parseYamlFlowList(valStr.slice(1, -1));
-      fields.push({
-        key,
-        value: items.length > 0 ? { kind: "list", items } : { kind: "empty" },
-        lineFrom: line.from,
-        lineTo: line.to,
-      });
-      continue;
-    }
-
-    fields.push({
-      key,
-      value: parseYamlScalarValue(valStr),
-      lineFrom: line.from,
-      lineTo: line.to,
-    });
-  }
-
-  flushPending();
-
-  const closeLine = state.doc.line(endLine);
-  return {
-    from: 0,
-    to: closeLine.to,
-    endLine,
-    raw: state.doc.sliceString(0, closeLine.to),
-    fields,
-  };
-}
 
 function computeFenceLines(state: EditorState, upToLine: number): Set<number> {
   const fenced = new Set<number>();
@@ -370,23 +145,6 @@ function parseEmbedWidth(alias: string): number | null {
   return w >= 40 && w <= 1600 ? w : null;
 }
 
-function extractTagItems(value: FrontmatterValue): string[] {
-  const rawItems =
-    value.kind === "list"
-      ? value.items
-      : value.kind === "scalar"
-        ? [value.value]
-        : [];
-  const tags: string[] = [];
-  for (const item of rawItems) {
-    for (const piece of item.split(/[,\s]+/)) {
-      const clean = piece.trim().replace(/^#/, "");
-      if (clean) tags.push(clean);
-    }
-  }
-  return tags;
-}
-
 function buildOptsResolver(
   opts: Pick<LivePreviewOptions, "getFiles" | "getCurrentLinks" | "getCurrentNotePath" | "getAssetPaths">,
 ): { currentPath: string; resolve: WikilinkResolver } {
@@ -424,10 +182,25 @@ function computeFrontmatterLinksSignature(
   return parts.join("|");
 }
 
+function findFrontmatterRow(root: ParentNode, key: string): HTMLElement | null {
+  const rows = root.querySelectorAll<HTMLElement>(".cm-lp-fm-row");
+  for (const row of rows) {
+    if (row.dataset.fmKey === key) return row;
+  }
+  return null;
+}
+
+function todayLocalIsoDate(): string {
+  const d = new Date();
+  const y = String(d.getFullYear());
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 class FrontmatterPropertiesWidget extends WidgetType {
   constructor(
-    readonly fields: FrontmatterField[],
-    readonly raw: string,
+    readonly fm: FrontmatterRange,
     readonly editPos: number,
     readonly collapsed: boolean,
     readonly linksSignature: string,
@@ -440,7 +213,7 @@ class FrontmatterPropertiesWidget extends WidgetType {
 
   eq(other: FrontmatterPropertiesWidget): boolean {
     return (
-      other.raw === this.raw &&
+      other.fm.raw === this.fm.raw &&
       other.editPos === this.editPos &&
       other.collapsed === this.collapsed &&
       other.linksSignature === this.linksSignature
@@ -455,6 +228,32 @@ class FrontmatterPropertiesWidget extends WidgetType {
     const clamped = Math.min(pos, view.state.doc.length);
     view.dispatch({ selection: { anchor: clamped } });
     view.focus();
+  }
+
+  private applyChange(
+    view: EditorView,
+    change: DocChangeSpec | null,
+    restoreFocus?: () => HTMLElement | null,
+  ): void {
+    if (!change) return;
+    const currentRaw = view.state.doc.sliceString(
+      this.fm.from,
+      Math.min(this.fm.to, view.state.doc.length),
+    );
+    if (currentRaw !== this.fm.raw) return;
+    view.dispatch({ changes: change });
+    if (restoreFocus) {
+      const focus = () => {
+        restoreFocus()?.focus();
+      };
+      focus();
+      requestAnimationFrame(focus);
+    }
+  }
+
+  private isLinkLikeScalar(raw: string): boolean {
+    const trimmed = raw.trim();
+    return /^\[\[([^\r\n\]]+?)\]\]$/.test(trimmed) || (SAFE_URL_RE.test(trimmed) && !/\s/.test(trimmed));
   }
 
   private createTextOrLinkNode(raw: string): Node {
@@ -512,25 +311,133 @@ class FrontmatterPropertiesWidget extends WidgetType {
     return document.createTextNode(raw);
   }
 
-  private renderFieldValue(container: HTMLElement, field: FrontmatterField): void {
-    const keyLower = field.key.toLowerCase();
-    if (keyLower === "tags" || keyLower === "tag") {
-      const tags = extractTagItems(field.value);
-      if (tags.length === 0) {
-        const empty = document.createElement("span");
-        empty.className = "cm-lp-fm-empty";
-        empty.textContent = "—";
-        container.appendChild(empty);
-        return;
-      }
-      const wrap = document.createElement("div");
-      wrap.className = "cm-lp-fm-chips";
-      for (const tag of tags) {
+  private renderKeyCell(view: EditorView, dt: HTMLElement, field: FrontmatterField): void {
+    const showDisplay = () => {
+      dt.innerHTML = "";
+      const keyBtn = document.createElement("button");
+      keyBtn.type = "button";
+      keyBtn.className = "cm-lp-fm-key-btn";
+      keyBtn.textContent = field.key;
+      keyBtn.title = `Rename "${field.key}"`;
+      keyBtn.addEventListener("mousedown", (e) => e.stopPropagation());
+      keyBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        showEditor();
+      });
+      dt.appendChild(keyBtn);
+    };
+
+    const showEditor = () => {
+      dt.innerHTML = "";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "cm-lp-fm-input cm-lp-fm-key-input";
+      input.value = field.key;
+      input.setAttribute("aria-label", `Rename property ${field.key}`);
+
+      let finished = false;
+      const commit = () => {
+        if (finished) return;
+        finished = true;
+        const change = buildRenameKeyChange(field, input.value, this.fm.fields);
+        if (change) {
+          this.applyChange(view, change);
+        } else {
+          showDisplay();
+        }
+      };
+      const cancel = () => {
+        if (finished) return;
+        finished = true;
+        showDisplay();
+        view.focus();
+      };
+
+      input.addEventListener("mousedown", (e) => e.stopPropagation());
+      input.addEventListener("click", (e) => e.stopPropagation());
+      input.addEventListener("blur", commit);
+      input.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+          e.preventDefault();
+          commit();
+          this.opts.onSaveShortcut?.();
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commit();
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          cancel();
+        }
+      });
+
+      dt.appendChild(input);
+      input.focus();
+      input.select();
+    };
+
+    showDisplay();
+  }
+
+  private renderListFieldValue(
+    view: EditorView,
+    container: HTMLElement,
+    field: FrontmatterField,
+  ): void {
+    const isTag = isTagPropertyKey(field.key);
+    const items = isTag ? extractTagItems(field.value) : extractListItems(field);
+
+    const wrap = document.createElement("div");
+    wrap.className = "cm-lp-fm-chips";
+
+    const commitItems = (nextItems: string[], refocusInput: boolean) => {
+      const nextVal: FrontmatterValue =
+        nextItems.length > 0 ? { kind: "list", items: nextItems } : { kind: "empty" };
+      const style = field.style === "flow-list" ? "flow-list" : "block-list";
+      this.applyChange(
+        view,
+        buildUpdateFieldChange(field, nextVal, style),
+        refocusInput
+          ? () =>
+              findFrontmatterRow(view.dom, field.key)?.querySelector<HTMLElement>(
+                ".cm-lp-fm-chip-input",
+              ) ?? null
+          : undefined,
+      );
+    };
+
+    items.forEach((item, idx) => {
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "cm-lp-fm-chip-remove";
+      removeBtn.title = isTag ? `Remove #${item}` : `Remove ${item}`;
+      removeBtn.setAttribute("aria-label", isTag ? `Remove #${item}` : `Remove ${item}`);
+      removeBtn.innerHTML = icons.close;
+      removeBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      removeBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const next = items.filter((_, i) => i !== idx);
+        commitItems(next, true);
+      });
+
+      if (isTag) {
+        const pill = document.createElement("span");
+        pill.className = "cm-lp-fm-chip-group";
+
         const chip = document.createElement("button");
         chip.type = "button";
         chip.className = "cm-lp-fm-chip is-tag";
-        chip.textContent = `#${tag}`;
-        chip.title = `Filter by #${tag}`;
+        chip.textContent = `#${item}`;
+        chip.title = `Filter by #${item}`;
         chip.addEventListener("mousedown", (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -538,45 +445,526 @@ class FrontmatterPropertiesWidget extends WidgetType {
         chip.addEventListener("click", (e) => {
           e.preventDefault();
           e.stopPropagation();
-          this.opts.onTagClick?.(tag);
+          this.opts.onTagClick?.(item);
         });
+
+        pill.append(chip, removeBtn);
+        wrap.appendChild(pill);
+      } else {
+        const chip = document.createElement("span");
+        chip.className = "cm-lp-fm-chip";
+        chip.append(this.createTextOrLinkNode(item), removeBtn);
         wrap.appendChild(chip);
       }
-      container.appendChild(wrap);
+    });
+
+    const addInput = document.createElement("input");
+    addInput.type = "text";
+    addInput.className = "cm-lp-fm-input cm-lp-fm-chip-input";
+    addInput.placeholder = items.length === 0 ? (isTag ? "Add tag…" : "Add item…") : "+";
+    addInput.setAttribute(
+      "aria-label",
+      isTag ? `Add tag to ${field.key}` : `Add item to ${field.key}`,
+    );
+
+    const commitNewItem = (refocus: boolean) => {
+      const raw = addInput.value;
+      const pieces = (isTag ? raw.split(/[,\s]+/) : [raw])
+        .map((s) => (isTag ? s.trim().replace(/^#/, "") : s.trim()))
+        .filter(Boolean);
+      if (pieces.length === 0) {
+        addInput.value = "";
+        return;
+      }
+      const next = [...items];
+      const existing = new Set(items.map((x) => (isTag ? x.toLowerCase() : x)));
+      let added = false;
+      for (const piece of pieces) {
+        const key = isTag ? piece.toLowerCase() : piece;
+        if (!existing.has(key)) {
+          existing.add(key);
+          next.push(piece);
+          added = true;
+        }
+      }
+      addInput.value = "";
+      if (added) {
+        commitItems(next, refocus);
+      }
+    };
+
+    addInput.addEventListener("mousedown", (e) => e.stopPropagation());
+    addInput.addEventListener("click", (e) => e.stopPropagation());
+    addInput.addEventListener("blur", () => commitNewItem(false));
+    addInput.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        commitNewItem(false);
+        this.opts.onSaveShortcut?.();
+        return;
+      }
+      if (e.key === "Enter" || (isTag && e.key === ",")) {
+        e.preventDefault();
+        commitNewItem(true);
+        return;
+      }
+      if (e.key === "Backspace" && addInput.value === "" && items.length > 0) {
+        e.preventDefault();
+        commitItems(items.slice(0, -1), true);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        addInput.value = "";
+        addInput.blur();
+        view.focus();
+      }
+    });
+
+    wrap.appendChild(addInput);
+    container.appendChild(wrap);
+  }
+
+  private renderFieldValue(
+    view: EditorView,
+    container: HTMLElement,
+    field: FrontmatterField,
+  ): void {
+    // Complex multi-line / nested YAML stays read-only inline and opens raw YAML on click.
+    if (field.style === "block-scalar" || field.style === "nested") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cm-lp-fm-val-btn cm-lp-fm-complex";
+      btn.textContent = field.value.kind === "scalar" ? field.value.value : "—";
+      btn.title = `Multi-line YAML — click to edit "${field.key}" in raw YAML`;
+      btn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.jumpToEdit(view, field.lineTo);
+      });
+      container.appendChild(btn);
+      return;
+    }
+
+    if (
+      isTagPropertyKey(field.key) ||
+      field.value.kind === "list" ||
+      (field.value.kind === "empty" && isListPropertyKey(field.key))
+    ) {
+      this.renderListFieldValue(view, container, field);
       return;
     }
 
     const val = field.value;
-    if (val.kind === "empty") {
-      const empty = document.createElement("span");
-      empty.className = "cm-lp-fm-empty";
-      empty.textContent = "—";
-      container.appendChild(empty);
-      return;
-    }
 
     if (val.kind === "boolean") {
+      const label = document.createElement("label");
+      label.className = "cm-lp-fm-bool-wrap";
+      label.title = `Toggle "${field.key}"`;
+
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "cm-lp-fm-checkbox";
+      checkbox.checked = val.value;
+      checkbox.setAttribute("aria-label", field.key);
+
       const badge = document.createElement("span");
       badge.className = `cm-lp-fm-bool${val.value ? " is-true" : " is-false"}`;
       badge.textContent = val.value ? "true" : "false";
-      container.appendChild(badge);
+
+      label.addEventListener("mousedown", (e) => e.stopPropagation());
+      label.addEventListener("click", (e) => e.stopPropagation());
+      checkbox.addEventListener("change", () => {
+        this.applyChange(
+          view,
+          buildUpdateFieldChange(field, { kind: "boolean", value: checkbox.checked }),
+          () =>
+            findFrontmatterRow(view.dom, field.key)?.querySelector<HTMLElement>(
+              ".cm-lp-fm-checkbox",
+            ) ?? null,
+        );
+      });
+
+      label.append(checkbox, badge);
+      container.appendChild(label);
       return;
     }
 
-    if (val.kind === "list") {
-      const wrap = document.createElement("div");
-      wrap.className = "cm-lp-fm-chips";
-      for (const item of val.items) {
-        const chip = document.createElement("span");
-        chip.className = "cm-lp-fm-chip";
-        chip.appendChild(this.createTextOrLinkNode(item));
-        wrap.appendChild(chip);
+    if (val.kind === "scalar" && isIsoDateScalar(val.value)) {
+      const dateInput = document.createElement("input");
+      dateInput.type = "date";
+      dateInput.className = "cm-lp-fm-input cm-lp-fm-date-input";
+      dateInput.value = val.value;
+      dateInput.setAttribute("aria-label", field.key);
+      dateInput.addEventListener("mousedown", (e) => e.stopPropagation());
+      dateInput.addEventListener("click", (e) => e.stopPropagation());
+      dateInput.addEventListener("change", () => {
+        const nextVal: FrontmatterValue = dateInput.value
+          ? { kind: "scalar", value: dateInput.value }
+          : { kind: "empty" };
+        this.applyChange(view, buildUpdateFieldChange(field, nextVal));
+      });
+      dateInput.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+          e.preventDefault();
+          this.opts.onSaveShortcut?.();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          dateInput.blur();
+          view.focus();
+        }
+      });
+      container.appendChild(dateInput);
+      return;
+    }
+
+    const currentText = val.kind === "scalar" ? val.value : "";
+    const showDisplay = () => {
+      container.innerHTML = "";
+      if (val.kind === "empty") {
+        const emptyBtn = document.createElement("button");
+        emptyBtn.type = "button";
+        emptyBtn.className = "cm-lp-fm-val-btn cm-lp-fm-empty";
+        emptyBtn.textContent = "—";
+        emptyBtn.title = `Edit "${field.key}"`;
+        emptyBtn.setAttribute("aria-label", `Edit ${field.key}`);
+        emptyBtn.addEventListener("mousedown", (e) => e.stopPropagation());
+        emptyBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          showEditor();
+        });
+        container.appendChild(emptyBtn);
+        return;
       }
-      container.appendChild(wrap);
-      return;
-    }
 
-    container.appendChild(this.createTextOrLinkNode(val.value));
+      if (this.isLinkLikeScalar(currentText)) {
+        const linkWrap = document.createElement("div");
+        linkWrap.className = "cm-lp-fm-link-wrap";
+        linkWrap.appendChild(this.createTextOrLinkNode(currentText));
+
+        const editInlineBtn = document.createElement("button");
+        editInlineBtn.type = "button";
+        editInlineBtn.className = "cm-lp-fm-val-edit-btn";
+        editInlineBtn.title = `Edit "${field.key}"`;
+        editInlineBtn.setAttribute("aria-label", `Edit ${field.key}`);
+        editInlineBtn.innerHTML = icons.edit;
+        editInlineBtn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        editInlineBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          showEditor();
+        });
+
+        linkWrap.appendChild(editInlineBtn);
+        container.appendChild(linkWrap);
+        return;
+      }
+
+      const valBtn = document.createElement("button");
+      valBtn.type = "button";
+      valBtn.className = "cm-lp-fm-val-btn cm-lp-fm-text";
+      valBtn.textContent = currentText;
+      valBtn.title = `Edit "${field.key}"`;
+      valBtn.setAttribute("aria-label", `Edit ${field.key}`);
+      valBtn.addEventListener("mousedown", (e) => e.stopPropagation());
+      valBtn.addEventListener("click", (e) => {
+        if (window.getSelection()?.toString()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        showEditor();
+      });
+      container.appendChild(valBtn);
+    };
+
+    const showEditor = () => {
+      container.innerHTML = "";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "cm-lp-fm-input cm-lp-fm-text-input";
+      input.value = currentText;
+      input.placeholder = "Empty";
+      input.setAttribute("aria-label", field.key);
+
+      let finished = false;
+      const commit = () => {
+        if (finished) return;
+        finished = true;
+        const trimmed = input.value.trim();
+        if (trimmed === currentText) {
+          showDisplay();
+          return;
+        }
+        const nextVal: FrontmatterValue = trimmed
+          ? { kind: "scalar", value: trimmed }
+          : { kind: "empty" };
+        this.applyChange(view, buildUpdateFieldChange(field, nextVal));
+      };
+      const cancel = () => {
+        if (finished) return;
+        finished = true;
+        showDisplay();
+        view.focus();
+      };
+
+      input.addEventListener("mousedown", (e) => e.stopPropagation());
+      input.addEventListener("click", (e) => e.stopPropagation());
+      input.addEventListener("blur", commit);
+      input.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+          e.preventDefault();
+          commit();
+          this.opts.onSaveShortcut?.();
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commit();
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          cancel();
+        }
+      });
+
+      container.appendChild(input);
+      input.focus();
+      input.select();
+    };
+
+    showDisplay();
+  }
+
+  private renderAddPropertyFooter(view: EditorView, body: HTMLElement): void {
+    const footer = document.createElement("div");
+    footer.className = "cm-lp-fm-footer";
+
+    const showTrigger = () => {
+      footer.innerHTML = "";
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "cm-lp-fm-add-btn";
+      addBtn.innerHTML = `${icons.plus}<span>Add property</span>`;
+      addBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      addBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        showForm();
+      });
+      footer.appendChild(addBtn);
+    };
+
+    const showForm = () => {
+      footer.innerHTML = "";
+      const form = document.createElement("div");
+      form.className = "cm-lp-fm-add-form";
+
+      const keyInput = document.createElement("input");
+      keyInput.type = "text";
+      keyInput.className = "cm-lp-fm-input cm-lp-fm-add-key";
+      keyInput.placeholder = "Property name";
+      keyInput.setAttribute("aria-label", "New property name");
+
+      const typeSelect = document.createElement("select");
+      typeSelect.className = "cm-lp-fm-input cm-lp-fm-type-select";
+      typeSelect.setAttribute("aria-label", "New property type");
+      const typeOptions: Array<{ value: NewPropertyType; label: string }> = [
+        { value: "text", label: "Text" },
+        { value: "list", label: "List" },
+        { value: "boolean", label: "Checkbox" },
+        { value: "number", label: "Number" },
+        { value: "date", label: "Date" },
+      ];
+      for (const opt of typeOptions) {
+        const el = document.createElement("option");
+        el.value = opt.value;
+        el.textContent = opt.label;
+        typeSelect.appendChild(el);
+      }
+
+      const valHost = document.createElement("div");
+      valHost.className = "cm-lp-fm-add-val-host";
+
+      let userPickedType = false;
+      let valInput: HTMLInputElement | null = null;
+      let boolInput: HTMLInputElement | null = null;
+
+      const renderValueControl = () => {
+        valHost.innerHTML = "";
+        valInput = null;
+        boolInput = null;
+        const t = typeSelect.value as NewPropertyType;
+        if (t === "boolean") {
+          const wrap = document.createElement("label");
+          wrap.className = "cm-lp-fm-bool-wrap";
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.className = "cm-lp-fm-checkbox";
+          cb.checked = defaultBooleanForKey(keyInput.value);
+          cb.setAttribute("aria-label", "New property boolean value");
+          const label = document.createElement("span");
+          label.className = `cm-lp-fm-bool${cb.checked ? " is-true" : " is-false"}`;
+          label.textContent = cb.checked ? "true" : "false";
+          cb.addEventListener("change", () => {
+            label.className = `cm-lp-fm-bool${cb.checked ? " is-true" : " is-false"}`;
+            label.textContent = cb.checked ? "true" : "false";
+          });
+          wrap.addEventListener("mousedown", (e) => e.stopPropagation());
+          wrap.addEventListener("click", (e) => e.stopPropagation());
+          wrap.append(cb, label);
+          valHost.appendChild(wrap);
+          boolInput = cb;
+          return;
+        }
+
+        const inp = document.createElement("input");
+        inp.className = "cm-lp-fm-input cm-lp-fm-add-val";
+        inp.setAttribute("aria-label", "New property value");
+        if (t === "date") {
+          inp.type = "date";
+          inp.value = todayLocalIsoDate();
+        } else {
+          inp.type = "text";
+          if (t === "number") {
+            inp.inputMode = "decimal";
+            inp.placeholder = "0";
+          } else if (t === "list") {
+            inp.placeholder = "item1, item2";
+          } else {
+            inp.placeholder = "Value (optional)";
+          }
+        }
+        inp.addEventListener("mousedown", (e) => e.stopPropagation());
+        inp.addEventListener("click", (e) => e.stopPropagation());
+        inp.addEventListener("keydown", handleFormKeydown);
+        valHost.appendChild(inp);
+        valInput = inp;
+      };
+
+      const submit = () => {
+        const key = keyInput.value.trim();
+        if (!key) {
+          keyInput.focus();
+          return;
+        }
+        const change = buildAddPropertyChange(
+          this.fm,
+          key,
+          typeSelect.value as NewPropertyType,
+          valInput?.value ?? "",
+          boolInput?.checked ?? true,
+        );
+        if (!change) {
+          keyInput.classList.add("is-invalid");
+          keyInput.title = `Property "${key}" already exists`;
+          keyInput.focus();
+          return;
+        }
+        this.applyChange(view, change);
+      };
+
+      const handleFormKeydown = (e: KeyboardEvent) => {
+        e.stopPropagation();
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+          e.preventDefault();
+          submit();
+          this.opts.onSaveShortcut?.();
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          submit();
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          showTrigger();
+          view.focus();
+        }
+      };
+
+      keyInput.addEventListener("mousedown", (e) => e.stopPropagation());
+      keyInput.addEventListener("click", (e) => e.stopPropagation());
+      keyInput.addEventListener("input", () => {
+        keyInput.classList.remove("is-invalid");
+        keyInput.title = "";
+        if (!userPickedType) {
+          const inferred = inferNewPropertyType(keyInput.value);
+          if (typeSelect.value !== inferred) {
+            typeSelect.value = inferred;
+            renderValueControl();
+          } else if (inferred === "boolean" && boolInput) {
+            const def = defaultBooleanForKey(keyInput.value);
+            if (boolInput.checked !== def) {
+              boolInput.checked = def;
+              boolInput.dispatchEvent(new Event("change"));
+            }
+          }
+        }
+      });
+      keyInput.addEventListener("keydown", handleFormKeydown);
+
+      typeSelect.addEventListener("mousedown", (e) => e.stopPropagation());
+      typeSelect.addEventListener("click", (e) => e.stopPropagation());
+      typeSelect.addEventListener("change", () => {
+        userPickedType = true;
+        renderValueControl();
+      });
+      typeSelect.addEventListener("keydown", handleFormKeydown);
+
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "cm-lp-fm-add-confirm";
+      confirmBtn.textContent = "Add";
+      confirmBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      confirmBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        submit();
+      });
+
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "cm-lp-fm-add-cancel";
+      cancelBtn.title = "Cancel";
+      cancelBtn.setAttribute("aria-label", "Cancel adding property");
+      cancelBtn.innerHTML = icons.close;
+      cancelBtn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      cancelBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        showTrigger();
+        view.focus();
+      });
+
+      renderValueControl();
+      form.append(keyInput, typeSelect, valHost, confirmBtn, cancelBtn);
+      footer.appendChild(form);
+      keyInput.focus();
+    };
+
+    showTrigger();
+    body.appendChild(footer);
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -602,7 +990,7 @@ class FrontmatterPropertiesWidget extends WidgetType {
 
     const count = document.createElement("span");
     count.className = "cm-lp-fm-count";
-    const n = this.fields.length;
+    const n = this.fm.fields.length;
     count.textContent = n === 1 ? "1 field" : `${n} fields`;
 
     toggleBtn.append(chevron, title, count);
@@ -639,44 +1027,50 @@ class FrontmatterPropertiesWidget extends WidgetType {
       const body = document.createElement("div");
       body.className = "cm-lp-fm-body";
 
-      if (this.fields.length === 0) {
+      if (this.fm.fields.length === 0) {
         const emptyRow = document.createElement("div");
         emptyRow.className = "cm-lp-fm-empty-row";
-        emptyRow.textContent = "No properties — click to edit YAML";
-        emptyRow.addEventListener("click", (e) => {
-          e.stopPropagation();
-          this.jumpToEdit(view, this.editPos);
-        });
+        emptyRow.textContent = "No properties yet";
         body.appendChild(emptyRow);
       } else {
         const list = document.createElement("dl");
         list.className = "cm-lp-fm-list";
-        for (const field of this.fields) {
+        for (const field of this.fm.fields) {
           const row = document.createElement("div");
           row.className = "cm-lp-fm-row";
           row.dataset.fmKey = field.key;
-          row.title = `Click to edit "${field.key}"`;
 
           const dt = document.createElement("dt");
           dt.className = "cm-lp-fm-key";
-          dt.textContent = field.key;
+          this.renderKeyCell(view, dt, field);
 
           const dd = document.createElement("dd");
           dd.className = "cm-lp-fm-val";
-          this.renderFieldValue(dd, field);
+          this.renderFieldValue(view, dd, field);
 
-          row.addEventListener("click", (e) => {
-            if (window.getSelection()?.toString()) return;
+          const removeBtn = document.createElement("button");
+          removeBtn.type = "button";
+          removeBtn.className = "cm-lp-fm-remove-btn";
+          removeBtn.title = `Remove property "${field.key}"`;
+          removeBtn.setAttribute("aria-label", `Remove property ${field.key}`);
+          removeBtn.innerHTML = icons.close;
+          removeBtn.addEventListener("mousedown", (e) => {
+            e.preventDefault();
             e.stopPropagation();
-            this.jumpToEdit(view, field.lineTo);
+          });
+          removeBtn.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            this.applyChange(view, buildRemoveFieldChange(this.fm, field));
           });
 
-          row.append(dt, dd);
+          row.append(dt, dd, removeBtn);
           list.appendChild(row);
         }
         body.appendChild(list);
       }
 
+      this.renderAddPropertyFooter(view, body);
       card.appendChild(body);
     }
 
@@ -1162,8 +1556,7 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
           to: fm.to,
           deco: Decoration.replace({
             widget: new FrontmatterPropertiesWidget(
-              fm.fields,
-              fm.raw,
+              fm,
               editPos,
               collapsed,
               linksSignature,

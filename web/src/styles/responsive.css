@@ -149,8 +149,13 @@
   }
 
   .cm-lp-fm-row {
-    grid-template-columns: minmax(76px, 112px) minmax(0, 1fr);
-    padding: 5px 10px;
+    grid-template-columns: minmax(76px, 112px) minmax(0, 1fr) 26px;
+    padding: 5px 8px 5px 10px;
+  }
+
+  .cm-lp-fm-val-edit-btn,
+  .cm-lp-fm-remove-btn {
+    opacity: 0.72;
   }
 
   .preview-pane {
