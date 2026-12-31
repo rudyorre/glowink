@@ -500,7 +500,8 @@ const vaultHighlightStyle = HighlightStyle.define([
   { tag: t.strikethrough, textDecoration: "line-through", color: "var(--text-muted)" },
   { tag: t.link, color: "var(--accent)", textDecoration: "underline", textUnderlineOffset: "2px" },
   { tag: t.url, color: "var(--accent)", textDecoration: "underline", textUnderlineOffset: "2px" },
-  { tag: [t.monospace, t.atom], color: "var(--code-text)" },
+  { tag: t.monospace, color: "var(--code-text)", fontFamily: "var(--font-monospace)" },
+  { tag: t.atom, color: "var(--code-text)" },
   { tag: t.quote, color: "var(--text-secondary)", fontStyle: "italic" },
   { tag: [t.keyword, t.operatorKeyword], color: "var(--syn-keyword)" },
   { tag: [t.string, t.special(t.string)], color: "var(--syn-string)" },
@@ -514,16 +515,16 @@ const vaultHighlightStyle = HighlightStyle.define([
 const editorBaseTheme = EditorView.theme({
   "&": {
     height: "100%",
-    fontSize: "14.5px",
+    fontSize: "var(--font-text-size)",
     backgroundColor: "transparent",
     color: "var(--text-primary)",
-    fontFamily: "var(--font-mono)",
+    fontFamily: "var(--font-text)",
   },
   ".cm-scroller": {
     overflow: "auto",
     lineHeight: "1.68",
     padding: "20px 0 48px",
-    fontFamily: "var(--font-mono)",
+    fontFamily: "var(--font-text)",
   },
   ".cm-content": {
     maxWidth: "820px",
@@ -539,6 +540,8 @@ const editorBaseTheme = EditorView.theme({
     color: "var(--text-faint)",
     border: "none",
     paddingLeft: "8px",
+    fontFamily: "var(--font-monospace)",
+    fontSize: "12px",
   },
   ".cm-activeLineGutter": {
     backgroundColor: "transparent",

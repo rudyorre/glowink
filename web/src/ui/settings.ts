@@ -4,6 +4,25 @@ import {
   splitDailyNotePath,
 } from "../daily";
 import {
+  DEFAULT_BASE_FONT_SIZE,
+  DEFAULT_FONT_SETTINGS,
+  MAX_SLIDER_FONT_SIZE,
+  MIN_SLIDER_FONT_SIZE,
+  clearPreviewWebFonts,
+  ensurePreviewWebFontsLoaded,
+  fontsEqual,
+  formatCatalogPreviewFontFamily,
+  getCachedLocalFonts,
+  getFontCatalogForRole,
+  isLocalFontAccessSupported,
+  normalizeFontSettings,
+  parseFontList,
+  queryInstalledLocalFonts,
+  type FontCatalogEntry,
+  type FontRole,
+  type FontSettings,
+} from "../fonts";
+import {
   HOTKEY_COMMANDS,
   cloneBindings,
   defaultHotkeys,
@@ -21,7 +40,7 @@ import {
   type ColorThemeId,
   type ThemeMode,
 } from "../themes";
-import type { DailyNoteConfig } from "../types";
+import type { DailyNoteConfig, VaultFontConfig } from "../types";
 import { bindVisualViewport } from "./modal";
 
 export type SettingsTabId = "general" | "appearance" | "editor" | "shortcuts";
@@ -33,6 +52,7 @@ export interface SettingsSavePayload {
   template: string;
   themeMode: ThemeMode;
   colorTheme: ColorThemeId;
+  fonts: FontSettings;
   vimMode: boolean;
   showLineNumber: boolean;
   hotkeys: ResolvedHotkeys;
@@ -43,13 +63,425 @@ export interface SettingsDialogOptions {
   activeVault: string;
   themeMode?: ThemeMode;
   colorTheme?: ColorThemeId;
+  fonts?: FontSettings;
+  vaultFonts?: VaultFontConfig[];
   vimMode: boolean;
   showLineNumber: boolean;
   hideVimOption?: boolean;
   hotkeys?: ResolvedHotkeys;
   initialTab?: SettingsTabId;
   onPreviewTheme?: (mode: ThemeMode, colorTheme: ColorThemeId) => void;
+  onPreviewFonts?: (fonts: FontSettings) => void;
   onSave: (payload: SettingsSavePayload) => Promise<void>;
+}
+
+interface FontComboboxHandle {
+  wrap: HTMLDivElement;
+  input: HTMLInputElement;
+  setValue: (value: string) => void;
+  setExtraLocalFonts: (families: readonly string[]) => void;
+  isOpen: () => boolean;
+  close: () => void;
+}
+
+interface ComboboxOptionItem {
+  kind: "default" | "catalog" | "installed" | "custom";
+  value: string;
+  label: string;
+  meta: string;
+  selected: boolean;
+  previewFontFamily?: string;
+}
+
+const CATEGORY_LABELS: Record<FontCatalogEntry["category"], string> = {
+  sans: "Sans",
+  serif: "Serif",
+  mono: "Mono",
+};
+
+function splitActiveFontSegment(raw: string): { prefix: string; query: string } {
+  const lastComma = raw.lastIndexOf(",");
+  if (lastComma < 0) {
+    return { prefix: "", query: raw.trim() };
+  }
+  const prefix = raw.slice(0, lastComma).trim();
+  const query = raw.slice(lastComma + 1).trim();
+  return { prefix, query };
+}
+
+function createFontCombobox(opts: {
+  id: string;
+  name: string;
+  label: string;
+  hint: string;
+  placeholder: string;
+  defaultOptionLabel: string;
+  role: FontRole;
+  initialLocalFonts?: readonly string[];
+  onChange: (value: string) => void;
+  onOpen?: () => void;
+}): FontComboboxHandle {
+  const catalog = getFontCatalogForRole(opts.role);
+  let extraLocalFonts: string[] = [...(opts.initialLocalFonts ?? [])];
+  const listboxId = `${opts.id}-listbox`;
+  const hintId = `${opts.id}-hint`;
+
+  const wrap = document.createElement("div");
+  wrap.className = "settings-font-field";
+
+  const labelEl = document.createElement("label");
+  labelEl.className = "dialog-label";
+  labelEl.htmlFor = opts.id;
+  labelEl.textContent = opts.label;
+
+  const combobox = document.createElement("div");
+  combobox.className = "font-combobox";
+
+  const inputWrap = document.createElement("div");
+  inputWrap.className = "font-combobox-input-wrap";
+
+  const input = document.createElement("input");
+  input.type = "text";
+  input.id = opts.id;
+  input.className = "input font-combobox-input";
+  input.name = opts.name;
+  input.placeholder = opts.placeholder;
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-haspopup", "listbox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-expanded", "false");
+  input.setAttribute("aria-controls", listboxId);
+  input.setAttribute("aria-describedby", hintId);
+
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button";
+  clearBtn.className = "font-combobox-btn font-combobox-clear is-hidden";
+  clearBtn.title = `Reset ${opts.label.toLowerCase()} to default`;
+  clearBtn.setAttribute("aria-label", `Clear ${opts.label.toLowerCase()}`);
+  clearBtn.tabIndex = -1;
+  clearBtn.innerHTML = `<span aria-hidden="true">${icons.close}</span>`;
+
+  const toggleBtn = document.createElement("button");
+  toggleBtn.type = "button";
+  toggleBtn.className = "font-combobox-btn font-combobox-toggle";
+  toggleBtn.title = `Show ${opts.label.toLowerCase()} options`;
+  toggleBtn.setAttribute("aria-hidden", "true");
+  toggleBtn.tabIndex = -1;
+  toggleBtn.innerHTML = icons.chevronDown;
+
+  inputWrap.append(input, clearBtn, toggleBtn);
+
+  const menu = document.createElement("div");
+  menu.id = listboxId;
+  menu.className = "font-combobox-menu is-hidden";
+  menu.setAttribute("role", "listbox");
+  menu.setAttribute("aria-label", `${opts.label} options`);
+
+  const liveStatus = document.createElement("div");
+  liveStatus.className = "sr-only";
+  liveStatus.setAttribute("role", "status");
+  liveStatus.setAttribute("aria-live", "polite");
+  liveStatus.setAttribute("aria-atomic", "true");
+
+  combobox.append(inputWrap, menu, liveStatus);
+
+  const hintEl = document.createElement("p");
+  hintEl.id = hintId;
+  hintEl.className = "settings-hint";
+  hintEl.textContent = opts.hint;
+
+  wrap.append(labelEl, combobox, hintEl);
+
+  let open = false;
+  let filterActive = false;
+  let items: ComboboxOptionItem[] = [];
+  let activeIdx = 0;
+
+  const syncClearBtn = () => {
+    clearBtn.classList.toggle("is-hidden", input.value.trim() === "");
+  };
+
+  const buildItems = (): ComboboxOptionItem[] => {
+    const raw = input.value;
+    const { prefix, query } = splitActiveFontSegment(raw);
+    const activeQuery = filterActive ? query.toLowerCase() : "";
+    const currentFamilies = new Set(parseFontList(raw).map((f) => f.toLowerCase()));
+    const result: ComboboxOptionItem[] = [];
+
+    if (!prefix && (!activeQuery || opts.defaultOptionLabel.toLowerCase().includes(activeQuery) || "default".includes(activeQuery))) {
+      result.push({
+        kind: "default",
+        value: "",
+        label: opts.defaultOptionLabel,
+        meta: "Default",
+        selected: currentFamilies.size === 0,
+      });
+    }
+
+    for (const entry of catalog) {
+      if (activeQuery && !entry.name.toLowerCase().includes(activeQuery)) {
+        continue;
+      }
+      result.push({
+        kind: "catalog",
+        value: entry.name,
+        label: entry.name,
+        meta: entry.source === "system" ? `${CATEGORY_LABELS[entry.category]} · Local` : CATEGORY_LABELS[entry.category],
+        selected: currentFamilies.has(entry.name.toLowerCase()),
+        previewFontFamily: formatCatalogPreviewFontFamily(entry),
+      });
+    }
+
+    for (const family of extraLocalFonts) {
+      if (activeQuery && !family.toLowerCase().includes(activeQuery)) {
+        continue;
+      }
+      const escaped = family.replace(/"/g, '\\"');
+      result.push({
+        kind: "installed",
+        value: family,
+        label: family,
+        meta: "Installed",
+        selected: currentFamilies.has(family.toLowerCase()),
+        previewFontFamily: `"${escaped}", sans-serif`,
+      });
+    }
+
+    if (activeQuery) {
+      const exactMatch =
+        catalog.some((e) => e.name.toLowerCase() === activeQuery) ||
+        extraLocalFonts.some((f) => f.toLowerCase() === activeQuery);
+      if (!exactMatch) {
+        result.push({
+          kind: "custom",
+          value: query,
+          label: `Use "${query}"`,
+          meta: "Local font",
+          selected: false,
+        });
+      }
+    }
+
+    return result;
+  };
+
+  const announceCount = () => {
+    if (!open) {
+      liveStatus.textContent = "";
+      return;
+    }
+    const fontMatches = items.filter((item) => item.kind !== "custom").length;
+    if (fontMatches === 0) {
+      const { query } = splitActiveFontSegment(input.value);
+      liveStatus.textContent = query
+        ? `No catalog matches. Press Enter to use ${query}.`
+        : "No matching fonts.";
+      return;
+    }
+    liveStatus.textContent =
+      fontMatches === 1 ? "1 font option available." : `${fontMatches} font options available.`;
+  };
+
+  const renderMenu = () => {
+    menu.innerHTML = "";
+    if (items.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "font-combobox-empty";
+      empty.textContent = "No matching fonts. Press Enter to use a local font name.";
+      menu.appendChild(empty);
+      input.removeAttribute("aria-activedescendant");
+      announceCount();
+      return;
+    }
+
+    activeIdx = Math.max(0, Math.min(activeIdx, items.length - 1));
+    items.forEach((item, idx) => {
+      // Non-tabbable role="option" managed via aria-activedescendant (WAI-ARIA APG Combobox).
+      const optionEl = document.createElement("div");
+      optionEl.id = `${listboxId}-opt-${idx}`;
+      optionEl.className = `font-combobox-option${idx === activeIdx ? " is-active" : ""}${item.selected ? " is-selected" : ""}`;
+      optionEl.setAttribute("role", "option");
+      optionEl.setAttribute("aria-selected", String(item.selected));
+      optionEl.dataset.fontValue = item.value;
+
+      const nameEl = document.createElement("span");
+      nameEl.className = `font-combobox-name${item.previewFontFamily ? " is-specimen" : ""}`;
+      nameEl.textContent = item.label;
+      if (item.previewFontFamily) {
+        nameEl.style.fontFamily = item.previewFontFamily;
+      }
+
+      const metaEl = document.createElement("span");
+      metaEl.className = "font-combobox-meta";
+      if (item.selected) {
+        const check = document.createElement("span");
+        check.className = "font-combobox-check";
+        check.setAttribute("aria-hidden", "true");
+        check.textContent = "✓";
+        metaEl.append(check, document.createTextNode(` ${item.meta}`));
+      } else {
+        metaEl.textContent = item.meta;
+      }
+
+      optionEl.append(nameEl, metaEl);
+      optionEl.addEventListener("mouseenter", () => {
+        activeIdx = idx;
+        syncActiveHighlight(false);
+      });
+      // Prevent blur on input so click always fires cleanly.
+      optionEl.addEventListener("mousedown", (e) => e.preventDefault());
+      optionEl.addEventListener("click", () => selectItem(item));
+      menu.appendChild(optionEl);
+    });
+    input.setAttribute("aria-activedescendant", `${listboxId}-opt-${activeIdx}`);
+    announceCount();
+  };
+
+  const syncActiveHighlight = (scroll = true) => {
+    const rows = menu.querySelectorAll<HTMLElement>(".font-combobox-option");
+    rows.forEach((el, idx) => {
+      el.classList.toggle("is-active", idx === activeIdx);
+      if (scroll && idx === activeIdx && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "nearest" });
+      }
+    });
+    if (rows[activeIdx]) {
+      input.setAttribute("aria-activedescendant", rows[activeIdx].id);
+    }
+  };
+
+  const closeMenu = () => {
+    if (!open) return;
+    open = false;
+    filterActive = false;
+    menu.classList.add("is-hidden");
+    combobox.classList.remove("is-open");
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+    liveStatus.textContent = "";
+  };
+
+  const openMenu = (filter: boolean) => {
+    ensurePreviewWebFontsLoaded();
+    filterActive = filter;
+    items = buildItems();
+    const selectedIdx = items.findIndex((item) => item.selected);
+    activeIdx = !filter && selectedIdx >= 0 ? selectedIdx : 0;
+    if (!open) {
+      opts.onOpen?.();
+      open = true;
+      menu.classList.remove("is-hidden");
+      combobox.classList.add("is-open");
+      input.setAttribute("aria-expanded", "true");
+    }
+    renderMenu();
+    if (typeof menu.scrollIntoView === "function") {
+      menu.scrollIntoView({ block: "nearest" });
+    }
+  };
+
+  const selectItem = (item: ComboboxOptionItem) => {
+    let nextValue = "";
+    if (item.kind !== "default") {
+      const { prefix } = splitActiveFontSegment(input.value);
+      nextValue = prefix && filterActive ? `${prefix}, ${item.value}` : item.value;
+    }
+    input.value = nextValue;
+    syncClearBtn();
+    opts.onChange(nextValue);
+    closeMenu();
+  };
+
+  input.addEventListener("focus", () => {
+    openMenu(false);
+  });
+
+  input.addEventListener("click", () => {
+    if (!open) {
+      openMenu(false);
+    }
+  });
+
+  input.addEventListener("input", () => {
+    syncClearBtn();
+    opts.onChange(input.value);
+    openMenu(true);
+  });
+
+  input.addEventListener("blur", () => {
+    closeMenu();
+  });
+
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!open) {
+        openMenu(false);
+      } else if (!e.altKey && items.length > 0) {
+        activeIdx = (activeIdx + 1) % items.length;
+        syncActiveHighlight(true);
+      }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) {
+        openMenu(false);
+      } else if (items.length > 0) {
+        activeIdx = (activeIdx - 1 + items.length) % items.length;
+        syncActiveHighlight(true);
+      }
+    } else if (e.key === "Enter" && open) {
+      e.preventDefault();
+      const target = items[activeIdx];
+      if (target) {
+        selectItem(target);
+      } else {
+        closeMenu();
+      }
+    } else if (e.key === "Escape" && open) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMenu();
+    }
+  });
+
+  toggleBtn.addEventListener("mousedown", (e) => e.preventDefault());
+  toggleBtn.addEventListener("click", () => {
+    if (open) {
+      closeMenu();
+    } else {
+      input.focus();
+      openMenu(false);
+    }
+  });
+
+  clearBtn.addEventListener("mousedown", (e) => e.preventDefault());
+  clearBtn.addEventListener("click", () => {
+    input.value = "";
+    syncClearBtn();
+    opts.onChange("");
+    input.focus();
+    openMenu(false);
+  });
+
+  return {
+    wrap,
+    input,
+    setValue(value: string) {
+      input.value = value;
+      syncClearBtn();
+    },
+    setExtraLocalFonts(families: readonly string[]) {
+      extraLocalFonts = [...families];
+      if (open) {
+        items = buildItems();
+        renderMenu();
+      }
+    },
+    isOpen: () => open,
+    close: closeMenu,
+  };
 }
 
 function createToggleRow(
@@ -377,7 +809,257 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
 
     renderAppearanceState();
     themeGroup.append(themeHeading, themeHint, themeGrid);
-    appearancePanel.append(modeGroup, themeGroup);
+
+    // Font settings (Obsidian appearance.json parity)
+    const getFontsForVault = (vaultName: string): FontSettings => {
+      const matched = opts.vaultFonts?.find((f) => f.vault === vaultName);
+      if (matched) return normalizeFontSettings(matched);
+      if (vaultName === initialActiveVault && opts.fonts) {
+        return normalizeFontSettings(opts.fonts);
+      }
+      return { ...DEFAULT_FONT_SETTINGS };
+    };
+
+    const initialFonts = getFontsForVault(initialActiveVault);
+    let draftFonts: FontSettings = { ...initialFonts };
+
+    const fontGroup = document.createElement("div");
+    fontGroup.className = "settings-group";
+
+    const fontHeaderRow = document.createElement("div");
+    fontHeaderRow.className = "settings-section-row";
+
+    const fontHeading = document.createElement("div");
+    fontHeading.className = "settings-section-title";
+
+    const fontHeaderActions = document.createElement("div");
+    fontHeaderActions.className = "settings-font-header-actions";
+
+    const cachedLocal = getCachedLocalFonts();
+    let detectLocalBtn: HTMLButtonElement | null = null;
+    if (isLocalFontAccessSupported()) {
+      detectLocalBtn = document.createElement("button");
+      detectLocalBtn.type = "button";
+      detectLocalBtn.className = "settings-link-btn settings-detect-fonts-btn";
+      detectLocalBtn.textContent =
+        cachedLocal.length > 0 ? `Local fonts (${cachedLocal.length})` : "Detect local fonts";
+      fontHeaderActions.appendChild(detectLocalBtn);
+    }
+
+    const resetFontsBtn = document.createElement("button");
+    resetFontsBtn.type = "button";
+    resetFontsBtn.className = "settings-link-btn";
+    resetFontsBtn.textContent = "Reset defaults";
+
+    fontHeaderActions.appendChild(resetFontsBtn);
+    fontHeaderRow.append(fontHeading, fontHeaderActions);
+
+    const fontGroupHint = document.createElement("p");
+    fontGroupHint.className = "settings-hint";
+    fontGroupHint.textContent =
+      "Saved to .obsidian/appearance.json. Previews live as you edit; Cancel reverts.";
+
+    const localFontStatus = document.createElement("div");
+    localFontStatus.className = "sr-only";
+    localFontStatus.setAttribute("role", "status");
+    localFontStatus.setAttribute("aria-live", "polite");
+
+    const fontComboboxes: FontComboboxHandle[] = [];
+    const closeAllFontComboboxes = (except?: FontComboboxHandle): boolean => {
+      let closedAny = false;
+      for (const cb of fontComboboxes) {
+        if (cb !== except && cb.isOpen()) {
+          cb.close();
+          closedAny = true;
+        }
+      }
+      return closedAny;
+    };
+
+    const syncSizeMeta = () => {
+      sizeBadge.textContent = `${draftFonts.baseFontSize}px`;
+      sizeInput.setAttribute("aria-valuetext", `${draftFonts.baseFontSize} pixels`);
+      sizeResetBtn.classList.toggle("is-hidden", draftFonts.baseFontSize === DEFAULT_BASE_FONT_SIZE);
+    };
+
+    const previewDraftFonts = () => {
+      syncSizeMeta();
+      opts.onPreviewFonts?.(normalizeFontSettings(draftFonts));
+      syncSaveButton();
+    };
+
+    const interfaceFontField = createFontCombobox({
+      id: "settings-font-interface",
+      name: "interfaceFontFamily",
+      label: "Interface font",
+      hint: "Base font for the interface. Comma-separated fallbacks supported.",
+      placeholder: "Default (system UI)",
+      defaultOptionLabel: "Default (system UI)",
+      role: "interface",
+      initialLocalFonts: cachedLocal,
+      onOpen: () => closeAllFontComboboxes(interfaceFontField),
+      onChange: (value) => {
+        draftFonts = { ...draftFonts, interfaceFontFamily: value };
+        previewDraftFonts();
+      },
+    });
+
+    const textFontField = createFontCombobox({
+      id: "settings-font-text",
+      name: "textFontFamily",
+      label: "Text font",
+      hint: "Font for editing and reading views. Inherits interface font when blank.",
+      placeholder: "Default (inherits interface font)",
+      defaultOptionLabel: "Default (inherits interface font)",
+      role: "text",
+      initialLocalFonts: cachedLocal,
+      onOpen: () => closeAllFontComboboxes(textFontField),
+      onChange: (value) => {
+        draftFonts = { ...draftFonts, textFontFamily: value };
+        previewDraftFonts();
+      },
+    });
+
+    const monoFontField = createFontCombobox({
+      id: "settings-font-monospace",
+      name: "monospaceFontFamily",
+      label: "Monospace font",
+      hint: "Font for code blocks, inline code, and frontmatter.",
+      placeholder: "Default (system monospace)",
+      defaultOptionLabel: "Default (system monospace)",
+      role: "monospace",
+      initialLocalFonts: cachedLocal,
+      onOpen: () => closeAllFontComboboxes(monoFontField),
+      onChange: (value) => {
+        draftFonts = { ...draftFonts, monospaceFontFamily: value };
+        previewDraftFonts();
+      },
+    });
+
+    fontComboboxes.push(interfaceFontField, textFontField, monoFontField);
+
+    if (detectLocalBtn) {
+      const btn = detectLocalBtn;
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = "Detecting…";
+        try {
+          const detected = await queryInstalledLocalFonts();
+          for (const cb of fontComboboxes) {
+            cb.setExtraLocalFonts(detected);
+          }
+          btn.textContent = detected.length > 0 ? `Local fonts (${detected.length})` : "No extra local fonts";
+          localFontStatus.textContent =
+            detected.length > 0
+              ? `Added ${detected.length} installed local fonts to font lists.`
+              : "No additional installed local fonts found.";
+        } catch {
+          btn.textContent = "Detect local fonts";
+          localFontStatus.textContent = "Local font detection was cancelled or blocked.";
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+
+    const sizeWrap = document.createElement("div");
+    sizeWrap.className = "settings-font-field";
+
+    const sizeHeader = document.createElement("div");
+    sizeHeader.className = "settings-slider-header";
+
+    const sizeLabel = document.createElement("label");
+    sizeLabel.className = "dialog-label";
+    sizeLabel.htmlFor = "settings-font-size";
+    sizeLabel.textContent = "Font size";
+
+    const sizeControls = document.createElement("div");
+    sizeControls.className = "settings-size-controls";
+
+    const sizeResetBtn = document.createElement("button");
+    sizeResetBtn.type = "button";
+    sizeResetBtn.className = "settings-link-btn settings-size-reset is-hidden";
+    sizeResetBtn.textContent = "Reset";
+    sizeResetBtn.setAttribute("aria-label", `Reset font size to ${DEFAULT_BASE_FONT_SIZE} pixels`);
+
+    const sizeBadge = document.createElement("span");
+    sizeBadge.className = "settings-size-badge";
+    sizeBadge.setAttribute("aria-hidden", "true");
+
+    sizeControls.append(sizeResetBtn, sizeBadge);
+    sizeHeader.append(sizeLabel, sizeControls);
+
+    const sizeHintId = "settings-font-size-hint";
+    const sizeInput = document.createElement("input");
+    sizeInput.type = "range";
+    sizeInput.id = "settings-font-size";
+    sizeInput.name = "baseFontSize";
+    sizeInput.className = "settings-slider";
+    sizeInput.step = "1";
+    sizeInput.setAttribute("aria-describedby", sizeHintId);
+
+    const sizeHint = document.createElement("p");
+    sizeHint.id = sizeHintId;
+    sizeHint.className = "settings-hint";
+    sizeHint.textContent = "Font size in pixels that affects reading view and editor.";
+
+    sizeWrap.append(sizeHeader, sizeInput, sizeHint);
+
+    const fontPreview = document.createElement("div");
+    fontPreview.className = "font-preview-card";
+    fontPreview.setAttribute("aria-hidden", "true");
+    const fontPreviewText = document.createElement("span");
+    fontPreviewText.className = "font-preview-sample";
+    fontPreviewText.textContent = "The quick brown fox jumps over the lazy dog. ";
+    const fontPreviewCode = document.createElement("code");
+    fontPreviewCode.className = "font-preview-code";
+    fontPreviewCode.textContent = "[[wikilink]]";
+    fontPreview.append(fontPreviewText, fontPreviewCode);
+
+    const syncFontInputs = () => {
+      interfaceFontField.setValue(draftFonts.interfaceFontFamily);
+      textFontField.setValue(draftFonts.textFontFamily);
+      monoFontField.setValue(draftFonts.monospaceFontFamily);
+      const minBound = Math.min(MIN_SLIDER_FONT_SIZE, draftFonts.baseFontSize);
+      const maxBound = Math.max(MAX_SLIDER_FONT_SIZE, draftFonts.baseFontSize);
+      sizeInput.min = String(minBound);
+      sizeInput.max = String(maxBound);
+      sizeInput.value = String(draftFonts.baseFontSize);
+      syncSizeMeta();
+    };
+
+    sizeInput.addEventListener("input", () => {
+      const parsed = Number.parseInt(sizeInput.value, 10);
+      draftFonts = {
+        ...draftFonts,
+        baseFontSize: Number.isFinite(parsed) ? parsed : DEFAULT_BASE_FONT_SIZE,
+      };
+      previewDraftFonts();
+    });
+    sizeResetBtn.addEventListener("click", () => {
+      draftFonts = { ...draftFonts, baseFontSize: DEFAULT_BASE_FONT_SIZE };
+      syncFontInputs();
+      previewDraftFonts();
+      sizeInput.focus();
+    });
+    resetFontsBtn.addEventListener("click", () => {
+      closeAllFontComboboxes();
+      draftFonts = { ...DEFAULT_FONT_SETTINGS };
+      syncFontInputs();
+      previewDraftFonts();
+    });
+
+    fontGroup.append(
+      fontHeaderRow,
+      fontGroupHint,
+      localFontStatus,
+      interfaceFontField.wrap,
+      textFontField.wrap,
+      monoFontField.wrap,
+      sizeWrap,
+      fontPreview,
+    );
+    appearancePanel.append(modeGroup, themeGroup, fontGroup);
     tabPanels.set("appearance", appearancePanel);
 
     // --- Tab 2: Editor ---
@@ -581,6 +1263,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       }
 
       if (draftThemeMode !== initialThemeMode || draftColorTheme !== initialColorTheme) return true;
+      if (!fontsEqual(draftFonts, getFontsForVault(vaultSelect.value))) return true;
       if (!opts.hideVimOption && vimToggle.input.checked !== opts.vimMode) return true;
       if (lineNumToggle.input.checked !== opts.showLineNumber) return true;
       if (!opts.hideVimOption && hotkeysChanged(initialHotkeys, draftHotkeys)) return true;
@@ -605,29 +1288,37 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       syncSaveButton();
     };
 
-    const loadVaultFields = () => {
+    const loadVaultFields = (previewFonts = false) => {
       const cfg = getSelectedConfig();
       dailyHeading.textContent = `Daily Notes (${cfg.label})`;
+      fontHeading.textContent = `Font (${cfg.label})`;
       pathInput.value = combineDailyNotePath(cfg);
       templateInput.value = cfg.template;
+      draftFonts = getFontsForVault(vaultSelect.value);
+      syncFontInputs();
+      if (previewFonts) {
+        opts.onPreviewFonts?.(normalizeFontSettings(draftFonts));
+      }
       errorEl.textContent = "";
       errorEl.classList.add("is-hidden");
       updatePreview();
     };
 
-    vaultSelect.addEventListener("change", loadVaultFields);
+    vaultSelect.addEventListener("change", () => loadVaultFields(true));
     pathInput.addEventListener("input", updatePreview);
     templateInput.addEventListener("input", updatePreview);
     vimToggle.input.addEventListener("change", syncSaveButton);
     lineNumToggle.input.addEventListener("change", syncSaveButton);
     resetHotkeysBtn.addEventListener("click", syncSaveButton);
-    loadVaultFields();
+    loadVaultFields(false);
 
     const unbindViewport = bindVisualViewport(backdrop);
 
     const finish = (saved: boolean) => {
+      clearPreviewWebFonts();
       if (!saved) {
         opts.onPreviewTheme?.(initialThemeMode, initialColorTheme);
+        opts.onPreviewFonts?.(initialFonts);
       }
       unbindViewport();
       window.removeEventListener("keydown", onKey, true);
@@ -658,6 +1349,12 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
           renderHotkeyPills();
           syncSaveButton();
         }
+        return;
+      }
+
+      if (e.key === "Escape" && closeAllFontComboboxes()) {
+        e.preventDefault();
+        e.stopPropagation();
         return;
       }
 
@@ -699,6 +1396,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
           template: templateInput.value.trim(),
           themeMode: draftThemeMode,
           colorTheme: draftColorTheme,
+          fonts: normalizeFontSettings(draftFonts),
           vimMode: opts.hideVimOption ? opts.vimMode : vimToggle.input.checked,
           showLineNumber: lineNumToggle.input.checked,
           hotkeys: draftHotkeys,

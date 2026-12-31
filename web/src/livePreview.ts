@@ -1302,9 +1302,17 @@ export function createLivePreviewExtensions(opts: LivePreviewOptions): Extension
         if (visited.has(ln)) continue;
         visited.add(ln);
         if (ln <= fmEnd) {
-          if (cursorInFm && ln > 1 && ln < fmEnd) {
+          if (cursorInFm) {
             const fmLine = state.doc.line(ln);
-            collectRawWikilinkDecorations(fmLine.text, fmLine.from, resolve, currentPath, pending);
+            pending.push({
+              from: fmLine.from,
+              to: fmLine.from,
+              deco: Decoration.line({ class: "cm-mono-line" }),
+              isReplace: false,
+            });
+            if (ln > 1 && ln < fmEnd) {
+              collectRawWikilinkDecorations(fmLine.text, fmLine.from, resolve, currentPath, pending);
+            }
           }
           continue;
         }
@@ -1558,6 +1566,8 @@ export function createSourceWikilinkExtension(
       const ln = state.doc.lineAt(to).number;
       if (ln > maxVisibleLine) maxVisibleLine = ln;
     }
+    const fm = findFrontmatterRange(state);
+    const fmEnd = fm ? fm.endLine : 0;
     const fencedLines = computeFenceLines(state, maxVisibleLine);
     const { currentPath, resolve } = buildOptsResolver(opts);
     const pending: PendingDeco[] = [];
@@ -1567,14 +1577,37 @@ export function createSourceWikilinkExtension(
       const startLn = state.doc.lineAt(from).number;
       const endLn = state.doc.lineAt(to).number;
       for (let ln = startLn; ln <= endLn; ln++) {
-        if (visited.has(ln) || fencedLines.has(ln)) continue;
+        if (visited.has(ln)) continue;
         visited.add(ln);
         const line = state.doc.line(ln);
+        if (fencedLines.has(ln)) {
+          pending.push({
+            from: line.from,
+            to: line.from,
+            deco: Decoration.line({ class: "cm-mono-line" }),
+            isReplace: false,
+          });
+          continue;
+        }
+        if (ln <= fmEnd) {
+          pending.push({
+            from: line.from,
+            to: line.from,
+            deco: Decoration.line({ class: "cm-mono-line" }),
+            isReplace: false,
+          });
+        }
         collectRawWikilinkDecorations(line.text, line.from, resolve, currentPath, pending);
       }
     }
 
-    pending.sort((a, b) => a.from - b.from || a.to - b.to);
+    pending.sort((a, b) => {
+      if (a.from !== b.from) return a.from - b.from;
+      const sideA = a.deco.startSide;
+      const sideB = b.deco.startSide;
+      if (sideA !== sideB) return sideA - sideB;
+      return a.to - b.to;
+    });
     const builder = new RangeSetBuilder<Decoration>();
     for (const item of pending) {
       builder.add(item.from, item.to, item.deco);

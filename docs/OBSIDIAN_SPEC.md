@@ -53,13 +53,14 @@ Read-only inventory of the reference vault (a Git-backed Obsidian vault, branch 
 | `.trash` | No | **No** (400/403) | Server-internal soft-delete target only |
 | `.DS_Store`, `Thumbs.db`, `node_modules` | No | No | No |
 
-### 3.3 `.obsidian/` Configuration Hints (Read-Only)
-`glowink` never writes to `.obsidian/`. On startup / `GET /api/config`, it reads optional hints from root `.obsidian/` with safe defaults if missing or malformed:
+### 3.3 `.obsidian/` Configuration Parity
+On startup / `GET /api/config`, `glowink` reads settings from root `.obsidian/` (and discovered sub-vault `.obsidian/` folders for Daily Notes and Appearance fonts) with safe defaults if missing or malformed:
 - `.obsidian/app.json`: `alwaysUpdateLinks` (default `true`), `vimMode` (default `false`), `showLineNumber` (default `false`), `newLinkFormat` (`"shortest"` default, `"relative"`, `"absolute"`).
-- `.obsidian/appearance.json`: `theme` (`"moonstone"` -> `"light"`, `"obsidian"` -> `"dark"`), `accentColor` (hex string), `interfaceFontFamily`, `enabledCssSnippets` (presence of `"checkboxes"` confirms no-strikethrough task styling).
-- `.obsidian/hotkeys.json`: documented reference (`Mod+Shift+B` for sidebar toggle).
+- `.obsidian/appearance.json`: `theme` (`"moonstone"` -> `"light"`, `"obsidian"` -> `"dark"`), `accentColor` (hex string), `interfaceFontFamily`, `textFontFamily`, `monospaceFontFamily`, `baseFontSize` (default `16`, px), `enabledCssSnippets` (presence of `"checkboxes"` confirms no-strikethrough task styling). Font settings can be updated via `PUT /api/fonts` (Settings → Appearance), atomically preserving all unknown keys and CRLF line endings.
+- `.obsidian/daily-notes.json`: `folder`, `format`, `template` (updated via `PUT /api/daily-note/config` preserving unknown keys).
+- `.obsidian/glowink-hotkeys.json`: browser-safe Obsidian-schema hotkey overrides (`PUT /api/hotkeys`).
 
-Nested `.obsidian/` directories (`Projects/.obsidian`, `Work/.obsidian`) are treated as **sub-vault markers** only: they are hidden from the tree/index, protected from writes, and may inform ancestor-relative wikilink resolution (§5.1).
+Nested `.obsidian/` directories (`Projects/.obsidian`, `Work/.obsidian`) are hidden from the tree/index, protected from arbitrary note writes, provide per-sub-vault Daily Notes and Appearance font configs, and inform ancestor-relative wikilink resolution (§5.1).
 
 ---
 
@@ -205,7 +206,7 @@ Matching `.obsidian/plugins/obsidian-git/data.json` (`syncMethod: "merge"`, `pul
 
 | Spec Section | `glowink` Endpoint(s) | Key Fields / Behavior |
 | :--- | :--- | :--- |
-| §3.3 `.obsidian/` Hints | `GET /api/config` | `vaultName`, `vimMode`, `showLineNumber`, `alwaysUpdateLinks`, `accentColor`, `theme`, `gitEnabled` |
+| §3.3 `.obsidian/` Settings | `GET /api/config`, `PUT /api/fonts`, `PUT /api/daily-note/config`, `PUT /api/hotkeys` | `vaultName`, `vimMode`, `showLineNumber`, `alwaysUpdateLinks`, `accentColor`, `theme`, `interfaceFontFamily`, `textFontFamily`, `monospaceFontFamily`, `baseFontSize`, `fonts`, `dailyNotes`, `hotkeys`, `gitEnabled` |
 | §3.1–3.2 Tree & Ignores | `GET /api/tree`, `POST /api/folder` | Excludes `.git`, any `.obsidian`, `.trash`, `.DS_Store`, `node_modules`; per-segment `..` validation (`1..md` allowed) |
 | §4.1–4.8 Note Metadata & Excalidraw | `GET /api/note?path=...` | Returns `content`, `etag`, `isExcalidraw` (suffix OR `excalidraw-plugin` FM), `frontmatter`, `headings`, `links`, `backlinks`, `tags` |
 | §6.1–6.2 Atomic Save, CRLF, ETag | `PUT /api/note?path=...` | Preserves CRLF; atomic rename; `409 Conflict` (`code: "conflict"`, `currentEtag`, `currentMtime`) unless `force: true` |

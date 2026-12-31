@@ -276,11 +276,13 @@ interface GraphPalette {
   textFaint: string;
   border: string;
   nodeFill: string;
+  fontFamily: string;
 }
 
 function readThemePalette(): GraphPalette {
   const styles = getComputedStyle(document.documentElement);
   const pick = (prop: string, fallback: string) => styles.getPropertyValue(prop).trim() || fallback;
+  const bodyFont = document.body ? getComputedStyle(document.body).fontFamily.trim() : "";
   return {
     bg: pick("--bg-canvas", "#ffffff"),
     accent: pick("--accent", "#0d8a80"),
@@ -289,6 +291,7 @@ function readThemePalette(): GraphPalette {
     textFaint: pick("--text-faint", "#9ca3af"),
     border: pick("--border", "#d1d5db"),
     nodeFill: pick("--text-muted", "#6b7280"),
+    fontFamily: bodyFont || "-apple-system, BlinkMacSystemFont, Inter, sans-serif",
   };
 }
 
@@ -832,7 +835,7 @@ export class GraphView {
 
     // 3. Labels
     const fontSize = Math.max(10, Math.min(13, 11.5 / Math.pow(this.scale, 0.35)));
-    ctx.font = `500 ${fontSize}px -apple-system, BlinkMacSystemFont, Inter, sans-serif`;
+    ctx.font = `500 ${fontSize}px ${palette.fontFamily}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
 

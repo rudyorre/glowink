@@ -58,16 +58,21 @@ type WriteResult struct {
 	Created bool
 }
 
-// Config represents read-only .obsidian hints exposed by /api/config.
+// Config represents .obsidian settings exposed by /api/config.
 type Config struct {
-	VaultName         string            `json:"vaultName"`
-	VimMode           bool              `json:"vimMode"`
-	ShowLineNumber    bool              `json:"showLineNumber"`
-	AlwaysUpdateLinks bool              `json:"alwaysUpdateLinks"`
-	AccentColor       string            `json:"accentColor"`
-	Theme             string            `json:"theme"`
-	DailyNotes        []DailyNoteConfig `json:"dailyNotes"`
-	Hotkeys           HotkeysMap        `json:"hotkeys"`
+	VaultName           string            `json:"vaultName"`
+	VimMode             bool              `json:"vimMode"`
+	ShowLineNumber      bool              `json:"showLineNumber"`
+	AlwaysUpdateLinks   bool              `json:"alwaysUpdateLinks"`
+	AccentColor         string            `json:"accentColor"`
+	Theme               string            `json:"theme"`
+	InterfaceFontFamily string            `json:"interfaceFontFamily"`
+	TextFontFamily      string            `json:"textFontFamily"`
+	MonospaceFontFamily string            `json:"monospaceFontFamily"`
+	BaseFontSize        int               `json:"baseFontSize"`
+	Fonts               []FontConfig      `json:"fonts"`
+	DailyNotes          []DailyNoteConfig `json:"dailyNotes"`
+	Hotkeys             HotkeysMap        `json:"hotkeys"`
 }
 
 var allowedAssetMIMEs = map[string]string{
@@ -553,6 +558,16 @@ func (v *Vault) ReadConfig() Config {
 		}
 	}
 
+	fonts := v.FontConfigs()
+	cfg.Fonts = fonts
+	if len(fonts) > 0 {
+		cfg.InterfaceFontFamily = fonts[0].InterfaceFontFamily
+		cfg.TextFontFamily = fonts[0].TextFontFamily
+		cfg.MonospaceFontFamily = fonts[0].MonospaceFontFamily
+		cfg.BaseFontSize = fonts[0].BaseFontSize
+	} else {
+		cfg.BaseFontSize = DefaultBaseFontSize
+	}
 	cfg.DailyNotes = v.DailyNoteConfigs()
 	cfg.Hotkeys = v.ReadHotkeys()
 	return cfg

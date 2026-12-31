@@ -48,6 +48,19 @@ export interface SaveHotkeysResponse {
   hotkeys: Record<string, HotkeyBinding[]>;
 }
 
+export interface VaultFontConfig {
+  vault: string;
+  interfaceFontFamily: string;
+  textFontFamily: string;
+  monospaceFontFamily: string;
+  baseFontSize: number;
+}
+
+export interface SaveFontsResponse {
+  config: VaultFontConfig;
+  fonts: VaultFontConfig[];
+}
+
 export interface VaultConfig {
   vaultName: string;
   vimMode: boolean;
@@ -55,6 +68,11 @@ export interface VaultConfig {
   alwaysUpdateLinks: boolean;
   accentColor: string;
   theme: "light" | "dark";
+  interfaceFontFamily?: string;
+  textFontFamily?: string;
+  monospaceFontFamily?: string;
+  baseFontSize?: number;
+  fonts?: VaultFontConfig[];
   gitEnabled: boolean;
   version?: string;
   repoUrl?: string;

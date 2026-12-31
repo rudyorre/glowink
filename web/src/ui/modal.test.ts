@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
+import { resetLocalFontsCacheForTests } from "../fonts";
 import { openChoiceDialog, openQuickSwitcher, openSettingsDialog } from "./modal";
 
 describe("Quick Switcher modal", () => {
@@ -7,6 +8,8 @@ describe("Quick Switcher modal", () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     document.body.innerHTML = "";
+    delete (window as { queryLocalFonts?: unknown }).queryLocalFonts;
+    resetLocalFontsCacheForTests();
   });
 
   it("preserves server-side fuzzy matches returned by /api/files?q=...", async () => {
@@ -301,5 +304,302 @@ describe("Quick Switcher modal", () => {
         colorTheme: "catppuccin",
       }),
     );
+  });
+
+  it("live-previews font settings, supports Reset defaults & per-vault switching, reverts on Cancel, and persists on Save", async () => {
+    const onPreviewFonts = vi.fn();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const baseOpts = {
+      activeVault: "",
+      vimMode: true,
+      showLineNumber: true,
+      initialTab: "appearance" as const,
+      fonts: {
+        interfaceFontFamily: "Source Code Pro",
+        textFontFamily: "",
+        monospaceFontFamily: "",
+        baseFontSize: 16,
+      },
+      vaultFonts: [
+        {
+          vault: "",
+          interfaceFontFamily: "Source Code Pro",
+          textFontFamily: "",
+          monospaceFontFamily: "",
+          baseFontSize: 16,
+        },
+        {
+          vault: "Work",
+          interfaceFontFamily: "",
+          textFontFamily: "Lora",
+          monospaceFontFamily: "JetBrains Mono",
+          baseFontSize: 18,
+        },
+      ],
+      configs: [
+        {
+          vault: "",
+          label: "vault",
+          enabled: true,
+          folder: "",
+          format: "YYYY-MM-DD",
+          template: "",
+          hasCustomConfig: false,
+        },
+        {
+          vault: "Work",
+          label: "Work",
+          enabled: true,
+          folder: "Daily",
+          format: "YYYY-MM-DD",
+          template: "",
+          hasCustomConfig: true,
+        },
+      ],
+      onPreviewFonts,
+      onSave,
+    };
+
+    // Edit fonts, preview live, then Cancel -> reverts to initial fonts
+    const cancelPromise = openSettingsDialog(baseOpts);
+    const ifaceInput = document.querySelector<HTMLInputElement>('input[name="interfaceFontFamily"]')!;
+    const textInput = document.querySelector<HTMLInputElement>('input[name="textFontFamily"]')!;
+    const monoInput = document.querySelector<HTMLInputElement>('input[name="monospaceFontFamily"]')!;
+    const sizeInput = document.querySelector<HTMLInputElement>('input[name="baseFontSize"]')!;
+    const sizeBadge = document.querySelector<HTMLElement>(".settings-size-badge")!;
+    const saveBtn = document.querySelector<HTMLButtonElement>('.settings-actions button[type="submit"]')!;
+
+    expect(ifaceInput.value).toBe("Source Code Pro");
+    expect(textInput.value).toBe("");
+    expect(sizeInput.value).toBe("16");
+    expect(sizeBadge.textContent).toBe("16px");
+    expect(saveBtn.disabled).toBe(true);
+
+    textInput.value = "Inter";
+    textInput.dispatchEvent(new Event("input"));
+    sizeInput.value = "20";
+    sizeInput.dispatchEvent(new Event("input"));
+
+    expect(sizeBadge.textContent).toBe("20px");
+    expect(saveBtn.disabled).toBe(false);
+    expect(onPreviewFonts).toHaveBeenLastCalledWith({
+      interfaceFontFamily: "Source Code Pro",
+      textFontFamily: "Inter",
+      monospaceFontFamily: "",
+      baseFontSize: 20,
+    });
+
+    // Switching active vault loads Work's fonts and previews them
+    const vaultSelect = document.querySelector<HTMLSelectElement>('select[name="activeVault"]')!;
+    vaultSelect.value = "Work";
+    vaultSelect.dispatchEvent(new Event("change"));
+    expect(ifaceInput.value).toBe("");
+    expect(textInput.value).toBe("Lora");
+    expect(monoInput.value).toBe("JetBrains Mono");
+    expect(sizeInput.value).toBe("18");
+
+    // Cancel reverts to initial root fonts
+    document.querySelector<HTMLButtonElement>(".settings-actions .btn-secondary")!.click();
+    await expect(cancelPromise).resolves.toBe(false);
+    expect(onPreviewFonts).toHaveBeenLastCalledWith({
+      interfaceFontFamily: "Source Code Pro",
+      textFontFamily: "",
+      monospaceFontFamily: "",
+      baseFontSize: 16,
+    });
+
+    // Re-open, edit fonts, Reset defaults, then Save
+    onPreviewFonts.mockClear();
+    const savePromise = openSettingsDialog(baseOpts);
+    const resetBtn = Array.from(document.querySelectorAll<HTMLButtonElement>(".settings-link-btn")).find(
+      (btn) => btn.closest(".settings-panel")?.querySelector('input[name="interfaceFontFamily"]'),
+    )!;
+    resetBtn.click();
+    expect(onPreviewFonts).toHaveBeenLastCalledWith({
+      interfaceFontFamily: "",
+      textFontFamily: "",
+      monospaceFontFamily: "",
+      baseFontSize: 16,
+    });
+
+    const monoInput2 = document.querySelector<HTMLInputElement>('input[name="monospaceFontFamily"]')!;
+    monoInput2.value = "Fira Code";
+    monoInput2.dispatchEvent(new Event("input"));
+    const sizeInput2 = document.querySelector<HTMLInputElement>('input[name="baseFontSize"]')!;
+    sizeInput2.value = "17";
+    sizeInput2.dispatchEvent(new Event("input"));
+
+    document.querySelector<HTMLFormElement>(".settings-form")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await expect(savePromise).resolves.toBe(true);
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fonts: {
+          interfaceFontFamily: "",
+          textFontFamily: "",
+          monospaceFontFamily: "Fira Code",
+          baseFontSize: 17,
+        },
+      }),
+    );
+  });
+
+  it("opens full font combobox list on focus/click, filters as you type, supports comma fallbacks, and handles keyboard navigation", async () => {
+    const onPreviewFonts = vi.fn();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const promise = openSettingsDialog({
+      activeVault: "",
+      vimMode: true,
+      showLineNumber: true,
+      initialTab: "appearance",
+      fonts: {
+        interfaceFontFamily: "Source Code Pro",
+        textFontFamily: "",
+        monospaceFontFamily: "",
+        baseFontSize: 16,
+      },
+      configs: [
+        {
+          vault: "",
+          label: "vault",
+          enabled: true,
+          folder: "",
+          format: "YYYY-MM-DD",
+          template: "",
+          hasCustomConfig: false,
+        },
+      ],
+      onPreviewFonts,
+      onSave,
+    });
+
+    const ifaceInput = document.querySelector<HTMLInputElement>('input[name="interfaceFontFamily"]')!;
+    const ifaceMenu = document.querySelector<HTMLElement>("#settings-font-interface-listbox")!;
+
+    // Focusing an already-populated input opens the dropdown showing ALL options (not filtered to 1 item)
+    expect(ifaceInput.getAttribute("aria-haspopup")).toBe("listbox");
+    expect(ifaceInput.getAttribute("aria-describedby")).toBe("settings-font-interface-hint");
+    ifaceInput.dispatchEvent(new FocusEvent("focus"));
+    expect(ifaceMenu.classList.contains("is-hidden")).toBe(false);
+    const allOptions = ifaceMenu.querySelectorAll(".font-combobox-option");
+    expect(allOptions.length).toBeGreaterThan(25);
+    // Options are non-tabbable <div role="option"> elements per WAI-ARIA APG
+    expect(allOptions[0].tagName).toBe("DIV");
+    expect(allOptions[0].getAttribute("tabindex")).toBeNull();
+    const liveStatus = ifaceInput.closest(".font-combobox")!.querySelector<HTMLElement>('[role="status"]')!;
+    expect(liveStatus.textContent).toMatch(/\d+ font options available\./);
+    const scpOption = ifaceMenu.querySelector<HTMLElement>('.font-combobox-option.is-selected[data-font-value="Source Code Pro"]')!;
+    expect(scpOption).not.toBeNull();
+    // Catalog options render their name in their own typeface; Default row keeps UI font
+    expect(scpOption.querySelector<HTMLElement>(".font-combobox-name")!.style.fontFamily).toContain("Source Code Pro");
+    const defaultOption = ifaceMenu.querySelector<HTMLElement>('.font-combobox-option[data-font-value=""]')!;
+    expect(defaultOption.querySelector<HTMLElement>(".font-combobox-name")!.style.fontFamily).toBe("");
+    expect(document.getElementById("glowink-webfonts-preview")).not.toBeNull();
+
+    // Pressing Escape closes the dropdown without closing the Settings modal
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(ifaceMenu.classList.contains("is-hidden")).toBe(true);
+    expect(document.querySelector(".settings-modal")).not.toBeNull();
+
+    // Clicking the input re-opens all options
+    ifaceInput.click();
+    expect(ifaceMenu.classList.contains("is-hidden")).toBe(false);
+
+    // Typing a comma-separated fallback filters on the trailing segment and Enter selects without submitting Settings
+    ifaceInput.value = "Source Code Pro, jet";
+    ifaceInput.dispatchEvent(new Event("input"));
+    const filtered = Array.from(ifaceMenu.querySelectorAll<HTMLElement>(".font-combobox-option"));
+    expect(filtered.map((el) => el.dataset.fontValue)).toContain("JetBrains Mono");
+
+    ifaceInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(ifaceInput.value).toBe("Source Code Pro, JetBrains Mono");
+    expect(ifaceMenu.classList.contains("is-hidden")).toBe(true);
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Inline clear button resets just that field to default ("")
+    const clearBtn = ifaceInput.parentElement!.querySelector<HTMLButtonElement>(".font-combobox-clear")!;
+    expect(clearBtn.classList.contains("is-hidden")).toBe(false);
+    clearBtn.click();
+    expect(ifaceInput.value).toBe("");
+    expect(onPreviewFonts).toHaveBeenLastCalledWith({
+      interfaceFontFamily: "",
+      textFontFamily: "",
+      monospaceFontFamily: "",
+      baseFontSize: 16,
+    });
+
+    // Typing an unlisted local font offers "Use ..." custom option
+    ifaceInput.value = "Maple Mono";
+    ifaceInput.dispatchEvent(new Event("input"));
+    expect(ifaceMenu.textContent).toContain('Use "Maple Mono"');
+
+    // Close modal cleanly via Escape (first closes dropdown, second closes modal)
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(ifaceMenu.classList.contains("is-hidden")).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await expect(promise).resolves.toBe(false);
+    expect(document.getElementById("glowink-webfonts-preview")).toBeNull();
+  });
+
+  it("supports per-field Font size Reset with aria-valuetext and opt-in Detect local fonts", async () => {
+    (window as { queryLocalFonts?: () => Promise<Array<{ family: string }>> }).queryLocalFonts = vi
+      .fn()
+      .mockResolvedValue([{ family: "Maple Mono" }, { family: "Iosevka" }]);
+
+    const onPreviewFonts = vi.fn();
+    const promise = openSettingsDialog({
+      activeVault: "",
+      vimMode: true,
+      showLineNumber: true,
+      initialTab: "appearance",
+      fonts: {
+        interfaceFontFamily: "",
+        textFontFamily: "",
+        monospaceFontFamily: "",
+        baseFontSize: 20,
+      },
+      configs: [
+        {
+          vault: "",
+          label: "vault",
+          enabled: true,
+          folder: "",
+          format: "YYYY-MM-DD",
+          template: "",
+          hasCustomConfig: false,
+        },
+      ],
+      onPreviewFonts,
+      onSave: vi.fn().mockResolvedValue(undefined),
+    });
+
+    const sizeInput = document.querySelector<HTMLInputElement>('input[name="baseFontSize"]')!;
+    const sizeResetBtn = document.querySelector<HTMLButtonElement>(".settings-size-reset")!;
+    expect(sizeInput.getAttribute("aria-valuetext")).toBe("20 pixels");
+    expect(sizeInput.getAttribute("aria-describedby")).toBe("settings-font-size-hint");
+    expect(sizeResetBtn.classList.contains("is-hidden")).toBe(false);
+
+    // Clicking per-field Reset returns font size to 16px and hides the Reset button
+    sizeResetBtn.click();
+    expect(sizeInput.value).toBe("16");
+    expect(sizeInput.getAttribute("aria-valuetext")).toBe("16 pixels");
+    expect(sizeResetBtn.classList.contains("is-hidden")).toBe(true);
+    expect(onPreviewFonts).toHaveBeenLastCalledWith(expect.objectContaining({ baseFontSize: 16 }));
+
+    // Clicking Detect local fonts appends installed OS fonts to combobox lists
+    const detectBtn = document.querySelector<HTMLButtonElement>(".settings-detect-fonts-btn")!;
+    expect(detectBtn).not.toBeNull();
+    detectBtn.click();
+    await vi.waitFor(() => expect(detectBtn.textContent).toBe("Local fonts (2)"));
+
+    const monoInput = document.querySelector<HTMLInputElement>('input[name="monospaceFontFamily"]')!;
+    monoInput.dispatchEvent(new FocusEvent("focus"));
+    const monoMenu = document.querySelector<HTMLElement>("#settings-font-monospace-listbox")!;
+    expect(monoMenu.querySelector('[data-font-value="Iosevka"]')).not.toBeNull();
+    expect(monoMenu.querySelector('[data-font-value="Maple Mono"]')).not.toBeNull();
+
+    document.querySelector<HTMLButtonElement>(".settings-actions .btn-secondary")!.click();
+    await expect(promise).resolves.toBe(false);
   });
 });
