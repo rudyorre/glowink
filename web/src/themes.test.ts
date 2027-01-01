@@ -41,4 +41,15 @@ describe("themes", () => {
     expect(el.dataset.theme).toBe("light");
     expect(el.dataset.colorTheme).toBe("glowink");
   });
+
+  it("syncs meta[name=theme-color] when applied to documentElement", () => {
+    document.head.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.remove());
+
+    applyThemeAttributes("dark", "solarized");
+    const meta = document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    expect(meta?.content).toBe("#002b36");
+
+    applyThemeAttributes("light", "glowink");
+    expect(meta?.content).toBe("#ffffff");
+  });
 });

@@ -156,6 +156,9 @@ describe("Quick Switcher modal", () => {
     const saveBtn = document.querySelector<HTMLButtonElement>('.settings-actions button[type="submit"]')!;
 
     // Defaults to root vault and initial editor settings; Save is disabled with no changes
+    // Focus lands on the active tab (not vault <select>, which auto-opens iOS Safari's native picker)
+    expect(document.activeElement).not.toBe(select);
+    expect(document.activeElement).toBe(document.querySelector(".settings-tab.is-active"));
     expect(select.value).toBe("");
     expect(pathInput.value).toBe("YYYY-MM-DD");
     expect(vimInput.checked).toBe(true);
