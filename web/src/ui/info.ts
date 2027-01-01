@@ -1,10 +1,11 @@
 import { icons } from "../icons";
-import type { NoteResponse } from "../types";
+import type { NoteResponse, UnlinkedMention } from "../types";
 
 export interface InfoDrawerCallbacks {
   onJumpToHeading: (line: number, headingText: string) => void;
   onOpenNote: (path: string, line?: number) => void;
   onNavigateWikilink: (target: string, heading: string, resolvedPath: string) => void;
+  onLinkMention?: (mention: UnlinkedMention) => Promise<void> | void;
   onSelectTag: (tag: string) => void;
   onOpenGraph?: () => void;
   onClose: () => void;
@@ -53,6 +54,7 @@ export class InfoDrawer {
     const frontmatterEntries = Object.entries(note.frontmatter ?? {});
     const headings = note.headings ?? [];
     const backlinks = note.backlinks ?? [];
+    const unlinkedMentions = note.unlinkedMentions ?? [];
     const links = note.links ?? [];
     const tags = note.tags ?? [];
 
@@ -152,6 +154,67 @@ export class InfoDrawer {
     }
     this.bodyEl.appendChild(backlinksSection.el);
 
+    // 3b. Unlinked Mentions
+    const mentionsSection = this.makeSection("Unlinked Mentions", unlinkedMentions.length);
+    if (unlinkedMentions.length === 0) {
+      mentionsSection.body.innerHTML = '<div class="info-empty">No unlinked mentions</div>';
+    } else {
+      const list = document.createElement("div");
+      list.className = "link-list";
+      for (const m of unlinkedMentions) {
+        const card = document.createElement("div");
+        card.className = "mention-card";
+
+        const mainBtn = document.createElement("button");
+        mainBtn.type = "button";
+        mainBtn.className = "mention-main";
+        mainBtn.addEventListener("click", () => this.cb.onOpenNote(m.path, m.line));
+
+        const top = document.createElement("div");
+        top.className = "backlink-head";
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "backlink-name";
+        nameEl.textContent = m.name.replace(/\.md$/i, "");
+
+        const lineEl = document.createElement("span");
+        lineEl.className = "backlink-line";
+        lineEl.textContent = `L${m.line}`;
+
+        top.append(nameEl, lineEl);
+
+        const ctx = document.createElement("div");
+        ctx.className = "backlink-context mention-context";
+        this.renderHighlightedContext(ctx, m.context, m.matched);
+
+        mainBtn.append(top, ctx);
+        card.appendChild(mainBtn);
+
+        if (this.cb.onLinkMention) {
+          const linkBtn = document.createElement("button");
+          linkBtn.type = "button";
+          linkBtn.className = "mention-link-btn";
+          linkBtn.textContent = "Link";
+          linkBtn.title = `Convert "${m.matched}" in ${m.name} into a wikilink`;
+          linkBtn.setAttribute("aria-label", `Link mention of ${m.matched} in ${m.name}`);
+          linkBtn.addEventListener("click", async (e) => {
+            e.stopPropagation();
+            linkBtn.disabled = true;
+            try {
+              await this.cb.onLinkMention?.(m);
+            } finally {
+              linkBtn.disabled = false;
+            }
+          });
+          card.appendChild(linkBtn);
+        }
+
+        list.appendChild(card);
+      }
+      mentionsSection.body.appendChild(list);
+    }
+    this.bodyEl.appendChild(mentionsSection.el);
+
     // 4. Outgoing links
     const outgoingSection = this.makeSection("Outgoing Links", links.length);
     if (links.length === 0) {
@@ -182,6 +245,24 @@ export class InfoDrawer {
       outgoingSection.body.appendChild(list);
     }
     this.bodyEl.appendChild(outgoingSection.el);
+  }
+
+  private renderHighlightedContext(container: HTMLElement, context: string, matched: string): void {
+    const idx = matched ? context.toLowerCase().indexOf(matched.toLowerCase()) : -1;
+    if (idx < 0) {
+      container.textContent = context;
+      return;
+    }
+    const end = idx + matched.length;
+    container.append(
+      document.createTextNode(context.slice(0, idx)),
+      (() => {
+        const mark = document.createElement("mark");
+        mark.textContent = context.slice(idx, end);
+        return mark;
+      })(),
+      document.createTextNode(context.slice(end)),
+    );
   }
 
   private renderLocalGraphSection(note: NoteResponse): HTMLElement {

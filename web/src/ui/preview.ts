@@ -3,6 +3,7 @@ import {
   createWikilinkResolver,
   isImagePath,
   isPdfPath,
+  normalizeHeadingAnchor,
   renderMarkdown,
 } from "../markdown";
 import type { FileEntry, NoteLink } from "../types";
@@ -97,17 +98,62 @@ export class PreviewPane {
     void this.hydrateEmbeds(epoch, notePath, knownFiles, assetPaths);
   }
 
-  scrollToHeading(headingText: string): void {
-    const wanted = headingText.trim().toLowerCase();
-    if (!wanted) return;
-    const headings = this.contentEl.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6");
-    for (const h of Array.from(headings)) {
-      const attr = (h.dataset.heading ?? h.textContent ?? "").trim().toLowerCase();
-      if (attr === wanted || attr.includes(wanted)) {
-        h.scrollIntoView({ behavior: "smooth", block: "start" });
-        return;
+  private flashAnchorElement(el: HTMLElement): void {
+    el.classList.remove("is-anchor-highlight");
+    // Trigger reflow so repeated jumps replay the highlight flash cleanly
+    void el.offsetWidth;
+    el.classList.add("is-anchor-highlight");
+    window.setTimeout(() => el.classList.remove("is-anchor-highlight"), 1600);
+  }
+
+  scrollToAnchor(anchor: string): boolean {
+    const trimmed = anchor.trim();
+    if (!trimmed) return false;
+    if (trimmed.startsWith("^")) {
+      return this.scrollToBlock(trimmed.slice(1));
+    }
+    return this.scrollToHeading(trimmed);
+  }
+
+  scrollToHeading(headingText: string): boolean {
+    const wanted = normalizeHeadingAnchor(headingText);
+    if (!wanted) return false;
+    const headings = Array.from(this.contentEl.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6"));
+    let fallback: HTMLElement | null = null;
+    for (const h of headings) {
+      const attr = normalizeHeadingAnchor(h.dataset.heading ?? h.textContent ?? "");
+      if (attr === wanted) {
+        h.scrollIntoView?.({ behavior: "smooth", block: "start" });
+        this.flashAnchorElement(h);
+        return true;
+      }
+      if (!fallback && attr.includes(wanted)) {
+        fallback = h;
       }
     }
+    if (fallback) {
+      fallback.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      this.flashAnchorElement(fallback);
+      return true;
+    }
+    return false;
+  }
+
+  scrollToBlock(blockId: string): boolean {
+    const wanted = blockId.trim().replace(/^\^/, "").toLowerCase();
+    if (!wanted) return false;
+    const anchors = Array.from(this.contentEl.querySelectorAll<HTMLElement>("[data-block-id]"));
+    for (const span of anchors) {
+      if ((span.dataset.blockId ?? "").trim().toLowerCase() === wanted) {
+        const target =
+          span.closest<HTMLElement>("p, li, blockquote, h1, h2, h3, h4, h5, h6, pre, table") ??
+          span;
+        target.scrollIntoView?.({ behavior: "smooth", block: "center" });
+        this.flashAnchorElement(target);
+        return true;
+      }
+    }
+    return false;
   }
 
   private async hydrateEmbeds(

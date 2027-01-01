@@ -164,11 +164,15 @@ Reads a markdown note plus parsed metadata and backlinks.
   "isExcalidraw": false,
   "frontmatter": {},
   "headings": [{ "level": 1, "text": "Overview", "line": 1 }],
+  "blocks": [{ "id": "intro-block", "line": 4 }],
   "links": [
     { "raw": "[[Why Plain Text]]", "target": "Why Plain Text", "resolvedPath": "Why Plain Text.md", "heading": "", "alias": "", "embed": false }
   ],
   "backlinks": [
     { "path": "Other.md", "name": "Other.md", "context": "See [[README]] for details", "line": 12 }
+  ],
+  "unlinkedMentions": [
+    { "path": "Notes.md", "name": "Notes.md", "line": 8, "start": 10, "end": 16, "matched": "README", "context": "Check the README for setup" }
   ],
   "tags": ["obsidian", "notes/workflow"]
 }
@@ -197,6 +201,12 @@ Atomically appends Markdown content to the end of a note or under a target ATX h
 ```
 - `404`: note not found (`code: "not_found"`) or target heading not found when `createHeading` is false (`code: "heading_not_found"`).
 - `409`: ETag mismatch (`code: "conflict"`, `currentEtag`, `currentMtime`).
+
+### `POST /api/note/link-mention`
+Converts a single unlinked plain-text mention of `targetPath` (or one of its aliases) on `line` of `sourcePath` into a shortest-path Obsidian `[[wikilink]]`, preserving CRLF line endings and skipping frontmatter, code blocks, inline code, comments, existing links, and tags.
+- Request: `{ "sourcePath": "Notes.md", "targetPath": "README.md", "line": 8, "matched": "README", "start"?: 10 }`
+- `200`: `{ "sourcePath": "Notes.md", "line": 8, "link": "[[README]]", "etag": "sha256-..." }`
+- `409`: mention no longer exists on that line (`code: "mention_not_found"`) or concurrent edit (`code: "conflict"`).
 
 ### `POST /api/note/rename`
 Renames or moves a note (or folder) within the vault. If `updateLinks` is omitted or `true`, updates `[[wikilinks]]` and `![[embeds]]` across vault markdown files referencing the moved note(s).

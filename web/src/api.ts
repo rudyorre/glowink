@@ -12,6 +12,7 @@ import type {
   GitSyncResponse,
   GraphResponse,
   HotkeysMap,
+  LinkMentionResponse,
   NoteResponse,
   RenameResponse,
   ResolveResponse,
@@ -166,6 +167,16 @@ export const api = {
       "/api/note/rename",
       jsonInit("POST", { from, to, updateLinks }),
     );
+  },
+
+  linkMention(opts: {
+    sourcePath: string;
+    targetPath: string;
+    line: number;
+    matched: string;
+    start?: number;
+  }): Promise<LinkMentionResponse> {
+    return request<LinkMentionResponse>("/api/note/link-mention", jsonInit("POST", opts));
   },
 
   deleteNote(path: string): Promise<DeleteResponse> {

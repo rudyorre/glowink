@@ -68,6 +68,7 @@ func New(v *vault.Vault, idx *index.Index, authMgr *auth.Manager, gitClient *git
 	mux.HandleFunc("GET /api/note", s.handleGetNote)
 	mux.HandleFunc("PUT /api/note", s.handlePutNote)
 	mux.HandleFunc("POST /api/note/append", s.handleAppendNote)
+	mux.HandleFunc("POST /api/note/link-mention", s.handleLinkMention)
 	mux.HandleFunc("DELETE /api/note", s.handleDeleteNote)
 	mux.HandleFunc("POST /api/note/rename", s.handleRenameNote)
 	mux.HandleFunc("POST /api/folder", s.handleCreateFolder)
@@ -283,18 +284,20 @@ func (s *Server) handleGetNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"path":         note.Path,
-		"name":         note.Name,
-		"content":      note.Content,
-		"etag":         note.ETag,
-		"mtime":        note.Mtime.Format(time.RFC3339),
-		"size":         note.Size,
-		"isExcalidraw": meta.IsExcalidraw,
-		"frontmatter":  meta.Frontmatter,
-		"headings":     meta.Headings,
-		"links":        meta.Links,
-		"backlinks":    meta.Backlinks,
-		"tags":         meta.Tags,
+		"path":             note.Path,
+		"name":             note.Name,
+		"content":          note.Content,
+		"etag":             note.ETag,
+		"mtime":            note.Mtime.Format(time.RFC3339),
+		"size":             note.Size,
+		"isExcalidraw":     meta.IsExcalidraw,
+		"frontmatter":      meta.Frontmatter,
+		"headings":         meta.Headings,
+		"blocks":           meta.Blocks,
+		"links":            meta.Links,
+		"backlinks":        meta.Backlinks,
+		"unlinkedMentions": meta.UnlinkedMentions,
+		"tags":             meta.Tags,
 	})
 }
 
@@ -506,6 +509,97 @@ func (s *Server) handleAppendNote(w http.ResponseWriter, r *http.Request) {
 		"size":           res.Size,
 		"created":        created,
 		"headingCreated": res.HeadingCreated,
+	})
+}
+
+func (s *Server) handleLinkMention(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	var req struct {
+		SourcePath string `json:"sourcePath"`
+		TargetPath string `json:"targetPath"`
+		Line       int    `json:"line"`
+		Matched    string `json:"matched"`
+		Start      *int   `json:"start"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body", "bad_request")
+		return
+	}
+
+	sourceClean, err := vault.ValidateNotePath(req.SourcePath)
+	if err != nil {
+		writeVaultError(w, err)
+		return
+	}
+	targetClean, err := vault.ValidateNotePath(req.TargetPath)
+	if err != nil {
+		writeVaultError(w, err)
+		return
+	}
+	if req.Line < 1 || strings.TrimSpace(req.Matched) == "" {
+		writeError(w, http.StatusBadRequest, "line and matched text are required", "bad_request")
+		return
+	}
+
+	if scope := auth.ScopeFromContext(r.Context()); scope != nil {
+		if !scope.AllowPath(sourceClean) || !scope.AllowPath(targetClean) {
+			writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+			return
+		}
+		if s.existingNoteOptedOut(sourceClean, scope) || s.existingNoteOptedOut(targetClean, scope) {
+			writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+			return
+		}
+	}
+
+	// Ensure target note exists before creating a link to it.
+	if _, err := s.vault.ReadNote(targetClean); err != nil {
+		writeVaultError(w, err)
+		return
+	}
+
+	sourceNote, err := s.vault.ReadNote(sourceClean)
+	if err != nil {
+		writeVaultError(w, err)
+		return
+	}
+
+	wikilink := s.index.FormatShortestWikilink(targetClean, req.Matched)
+	preferredStart := -1
+	if req.Start != nil {
+		preferredStart = *req.Start
+	}
+	updated, replaced := index.ReplaceMentionInMarkdown(
+		sourceNote.Content,
+		req.Line,
+		req.Matched,
+		wikilink,
+		preferredStart,
+	)
+	if !replaced {
+		writeError(w, http.StatusConflict, "unlinked mention no longer exists on that line", "mention_not_found")
+		return
+	}
+
+	writeRes, err := s.vault.WriteNote(sourceClean, updated, sourceNote.ETag, false)
+	if err != nil {
+		var conflict *vault.ConflictError
+		if errors.As(err, &conflict) {
+			writeError(w, http.StatusConflict, "note modified externally", "conflict")
+			return
+		}
+		writeVaultError(w, err)
+		return
+	}
+
+	_ = s.index.UpdateNote(writeRes.Path)
+	s.events.publish(VaultEvent{Type: "note_updated", Path: writeRes.Path, ETag: writeRes.ETag})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sourcePath": writeRes.Path,
+		"line":       req.Line,
+		"link":       wikilink,
+		"etag":       writeRes.ETag,
 	})
 }
 

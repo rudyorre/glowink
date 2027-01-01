@@ -449,6 +449,7 @@ function sanitizeHtml(dirty: string): string {
       "data-task",
       "data-callout",
       "data-heading",
+      "data-block-id",
     ],
     ADD_URI_SAFE_ATTR: ["type", "checked", "open", "target", "rel", "width", "height", "loading"],
     FORBID_TAGS: [
@@ -592,10 +593,32 @@ function createMarkedInstance(options: RenderOptions): Marked {
     },
   };
 
+  const blockId: TokenizerAndRendererExtension = {
+    name: "ofmBlockId",
+    level: "inline",
+    start(src) {
+      const m = src.match(/(?:^|[ \t])\^[A-Za-z0-9-]+(?=[ \t]*(?:\r?\n|$))/);
+      return m?.index;
+    },
+    tokenizer(src) {
+      const m = src.match(/^([ \t]*)\^([A-Za-z0-9-]+)(?=[ \t]*(?:\r?\n|$))/);
+      if (!m) return undefined;
+      return {
+        type: "ofmBlockId",
+        raw: m[0],
+        blockId: m[2],
+      };
+    },
+    renderer(token) {
+      const id = String(token.blockId ?? "");
+      return `<span class="block-id-anchor" data-block-id="${escapeHtml(id)}"></span>`;
+    },
+  };
+
   const renderer: RendererObject = {
     heading({ tokens, depth, text }) {
       const inner = this.parser.parseInline(tokens);
-      const plain = text.trim().toLowerCase();
+      const plain = normalizeHeadingAnchor(text);
       return `<h${depth} data-heading="${escapeHtml(plain)}">${inner}</h${depth}>\n`;
     },
 
@@ -671,11 +694,88 @@ function createMarkedInstance(options: RenderOptions): Marked {
   };
 
   marked.use({
-    extensions: [highlight, wikilink, inlineTag],
+    extensions: [highlight, wikilink, inlineTag, blockId],
     renderer,
   });
 
   return marked;
+}
+
+export function normalizeHeadingAnchor(raw: string): string {
+  return raw
+    .replace(/[ \t]+\^[A-Za-z0-9-]+[ \t]*$/, "")
+    .replace(/[*_~`==]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Finds the 1-based line number in raw markdown for either an Obsidian block ID (`^block-id`)
+ * or an ATX heading anchor (`Heading Text`), skipping YAML frontmatter and fenced code blocks.
+ */
+export function findAnchorLineInMarkdown(markdown: string, anchor: string): number | null {
+  const trimmedAnchor = anchor.trim();
+  if (!trimmedAnchor) return null;
+
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  let startIdx = 0;
+  if (lines.length >= 2 && /^\uFEFF?---[ \t]*$/.test(lines[0])) {
+    for (let i = 1; i < lines.length; i++) {
+      if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[i])) {
+        startIdx = i + 1;
+        break;
+      }
+    }
+  }
+
+  const isBlock = trimmedAnchor.startsWith("^");
+  const wantedBlock = isBlock ? trimmedAnchor.slice(1).trim().toLowerCase() : "";
+  const wantedHeading = isBlock ? "" : normalizeHeadingAnchor(trimmedAnchor);
+  if (isBlock && !wantedBlock) return null;
+  if (!isBlock && !wantedHeading) return null;
+
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let partialMatch: number | null = null;
+
+  for (let i = startIdx; i < lines.length; i++) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^[ \t]*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker[0];
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen) {
+        inFence = false;
+      }
+      continue;
+    }
+    if (inFence) continue;
+
+    if (isBlock) {
+      const m = line.match(/(?:^|[ \t])\^([A-Za-z0-9-]+)[ \t]*$/);
+      if (m && m[1].toLowerCase() === wantedBlock) {
+        return i + 1;
+      }
+    } else {
+      const m = line.match(/^[ ]{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/);
+      if (m) {
+        const norm = normalizeHeadingAnchor(m[1]);
+        if (norm === wantedHeading) {
+          return i + 1;
+        }
+        if (partialMatch === null && norm.includes(wantedHeading)) {
+          partialMatch = i + 1;
+        }
+      }
+    }
+  }
+
+  return partialMatch;
 }
 
 export function renderMarkdown(markdown: string, options: RenderOptions = {}): string {

@@ -18,6 +18,8 @@ import { languages } from "@codemirror/language-data";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Extension, StateEffect, StateField } from "@codemirror/state";
 import {
+  Decoration,
+  type DecorationSet,
   drawSelection,
   dropCursor,
   EditorView,
@@ -430,6 +432,24 @@ function openExternalUrl(url: string): void {
 }
 
 const setActiveLinkEffect = StateEffect.define<DocEditorLink | null>();
+const setAnchorHighlightEffect = StateEffect.define<number | null>();
+
+const anchorHighlightField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    for (const e of tr.effects) {
+      if (e.is(setAnchorHighlightEffect)) {
+        if (e.value === null || e.value < 1 || e.value > tr.state.doc.lines) {
+          return Decoration.none;
+        }
+        const line = tr.state.doc.line(e.value);
+        return Decoration.set([Decoration.line({ class: "cm-anchor-highlight" }).range(line.from)]);
+      }
+    }
+    return tr.docChanged ? value.map(tr.changes) : value;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 export function buildLinkTooltip(
   docLink: DocEditorLink,
@@ -606,6 +626,7 @@ export class NoteEditor {
   private livePreviewExtensions: ReturnType<typeof createLivePreviewExtensions>;
   private sourceWikilinkExtension: Extension;
   private livePreviewEnabled: boolean;
+  private anchorHighlightTimer: number | null = null;
   private suppressChange = false;
 
   constructor(private opts: NoteEditorOptions) {
@@ -827,6 +848,7 @@ export class NoteEditor {
         highlightActiveLine(),
         highlightSelectionMatches(),
         EditorView.lineWrapping,
+        anchorHighlightField,
         placeholder("Start writing…"),
         markdown({ base: markdownLanguage, codeLanguages: languages }),
         syntaxHighlighting(vaultHighlightStyle),
@@ -1004,13 +1026,22 @@ export class NoteEditor {
     }
   }
 
-  scrollToLine(lineNumber: number): void {
+  scrollToLine(lineNumber: number, opts: { highlight?: boolean } = {}): void {
     const total = this.view.state.doc.lines;
     const clamped = Math.max(1, Math.min(lineNumber, total));
     const line = this.view.state.doc.line(clamped);
+    const effects: StateEffect<unknown>[] = [EditorView.scrollIntoView(line.from, { y: "center" })];
+    if (opts.highlight !== false) {
+      effects.push(setAnchorHighlightEffect.of(clamped));
+      if (this.anchorHighlightTimer !== null) window.clearTimeout(this.anchorHighlightTimer);
+      this.anchorHighlightTimer = window.setTimeout(() => {
+        this.anchorHighlightTimer = null;
+        this.view.dispatch({ effects: setAnchorHighlightEffect.of(null) });
+      }, 1600);
+    }
     this.view.dispatch({
       selection: { anchor: line.from },
-      effects: EditorView.scrollIntoView(line.from, { y: "center" }),
+      effects,
     });
     this.view.focus();
   }
@@ -1027,6 +1058,10 @@ export class NoteEditor {
   }
 
   destroy(): void {
+    if (this.anchorHighlightTimer !== null) {
+      window.clearTimeout(this.anchorHighlightTimer);
+      this.anchorHighlightTimer = null;
+    }
     this.view.destroy();
   }
 }

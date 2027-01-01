@@ -13,6 +13,12 @@ type Heading struct {
 	Line  int    `json:"line"`
 }
 
+// BlockRef represents a trailing Obsidian ^block-id anchor with its 1-based line number.
+type BlockRef struct {
+	ID   string `json:"id"`
+	Line int    `json:"line"`
+}
+
 // Link represents an outgoing [[wikilink]] or ![[embed]] in a note.
 type Link struct {
 	Raw          string `json:"raw"`
@@ -41,6 +47,7 @@ type ParsedNote struct {
 	Frontmatter  map[string]any
 	Aliases      []string
 	Headings     []Heading
+	Blocks       []BlockRef
 	Links        []Link
 	Tags         []string
 }
@@ -94,6 +101,7 @@ func ParseMarkdown(relPath, content string) ParsedNote {
 	isExcalidraw := strings.HasSuffix(strings.ToLower(relPath), ".excalidraw.md") || hasExcalidrawFM
 
 	headings := make([]Heading, 0)
+	blocks := make([]BlockRef, 0)
 	links := make([]Link, 0)
 
 	inFence := false
@@ -128,13 +136,20 @@ func ParseMarkdown(relPath, content string) ParsedNote {
 			continue
 		}
 
-		// Parse ATX headings (# .. ######).
-		if h, ok := parseHeading(visible, lineNum); ok {
-			headings = append(headings, h)
+		// Scan inline content (outside inline code spans) for block IDs, wikilinks, and tags.
+		cleanNoCode := maskInlineCode(visible)
+		if bid, ok := extractBlockID(cleanNoCode); ok {
+			blocks = append(blocks, BlockRef{ID: bid, Line: lineNum})
 		}
 
-		// Scan inline content (outside inline code spans) for wikilinks and tags.
-		cleanNoCode := maskInlineCode(visible)
+		// Parse ATX headings (# .. ######), stripping any trailing ^block-id anchor from heading text.
+		if h, ok := parseHeading(visible, lineNum); ok {
+			h.Text = stripTrailingBlockID(h.Text)
+			if h.Text != "" {
+				headings = append(headings, h)
+			}
+		}
+
 		contextLine := strings.TrimSpace(visible)
 		if len(contextLine) > 200 {
 			contextLine = contextLine[:200] + "…"
@@ -153,6 +168,7 @@ func ParseMarkdown(relPath, content string) ParsedNote {
 		Frontmatter:  fm,
 		Aliases:      aliases,
 		Headings:     headings,
+		Blocks:       blocks,
 		Links:        links,
 		Tags:         tags,
 	}
@@ -606,6 +622,44 @@ func isValidTag(tag string) bool {
 
 func isAlphaNum(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func isBlockIDChar(b byte) bool {
+	return isAlphaNum(b) || b == '-'
+}
+
+// extractBlockID detects a trailing Obsidian block ID (`^block-id`) at the end of a line.
+func extractBlockID(line string) (string, bool) {
+	trimmed := strings.TrimRight(line, " \t")
+	if len(trimmed) < 2 {
+		return "", false
+	}
+	caret := strings.LastIndexByte(trimmed, '^')
+	if caret < 0 || caret == len(trimmed)-1 {
+		return "", false
+	}
+	if caret > 0 && trimmed[caret-1] != ' ' && trimmed[caret-1] != '\t' {
+		return "", false
+	}
+	id := trimmed[caret+1:]
+	for i := 0; i < len(id); i++ {
+		if !isBlockIDChar(id[i]) {
+			return "", false
+		}
+	}
+	return id, true
+}
+
+func stripTrailingBlockID(text string) string {
+	if _, ok := extractBlockID(text); !ok {
+		return text
+	}
+	trimmed := strings.TrimRight(text, " \t")
+	caret := strings.LastIndexByte(trimmed, '^')
+	if caret < 0 {
+		return text
+	}
+	return strings.TrimSpace(trimmed[:caret])
 }
 
 func leadingSpaces(line string) int {

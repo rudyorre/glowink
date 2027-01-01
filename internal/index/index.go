@@ -100,12 +100,14 @@ type GraphResponse struct {
 
 // NoteMeta holds parsed metadata & resolved links/backlinks returned alongside GET /api/note.
 type NoteMeta struct {
-	IsExcalidraw bool
-	Frontmatter  map[string]any
-	Headings     []Heading
-	Links        []Link
-	Backlinks    []Backlink
-	Tags         []string
+	IsExcalidraw     bool
+	Frontmatter      map[string]any
+	Headings         []Heading
+	Blocks           []BlockRef
+	Links            []Link
+	Backlinks        []Backlink
+	UnlinkedMentions []UnlinkedMention
+	Tags             []string
 }
 
 // Filter restricts index queries to a subset of the vault (e.g. for scoped API tokens).
@@ -651,12 +653,14 @@ func (idx *Index) NoteMetaFiltered(rel string, filter *Filter, diskContent ...st
 		}
 		parsed := ParseMarkdown(rel, body)
 		return NoteMeta{
-			IsExcalidraw: parsed.IsExcalidraw,
-			Frontmatter:  cloneMap(parsed.Frontmatter),
-			Headings:     nonNilSlice(parsed.Headings),
-			Links:        nonNilSlice(resolveLinks(parsed.Links)),
-			Backlinks:    nonNilSlice(idx.filterBacklinksLocked(rel, filter)),
-			Tags:         nonNilSlice(parsed.Tags),
+			IsExcalidraw:     parsed.IsExcalidraw,
+			Frontmatter:      cloneMap(parsed.Frontmatter),
+			Headings:         nonNilSlice(parsed.Headings),
+			Blocks:           nonNilSlice(parsed.Blocks),
+			Links:            nonNilSlice(resolveLinks(parsed.Links)),
+			Backlinks:        nonNilSlice(idx.filterBacklinksLocked(rel, filter)),
+			UnlinkedMentions: nonNilSlice(idx.unlinkedMentionsLocked(rel, defaultUnlinkedMentionLimit, filter)),
+			Tags:             nonNilSlice(parsed.Tags),
 		}
 	}
 
@@ -665,12 +669,14 @@ func (idx *Index) NoteMetaFiltered(rel string, filter *Filter, diskContent ...st
 		links = resolveLinks(n.Parsed.Links)
 	}
 	return NoteMeta{
-		IsExcalidraw: n.Parsed.IsExcalidraw,
-		Frontmatter:  cloneMap(n.Parsed.Frontmatter),
-		Headings:     cloneSlice(n.Parsed.Headings),
-		Links:        links,
-		Backlinks:    nonNilSlice(idx.filterBacklinksLocked(rel, filter)),
-		Tags:         cloneSlice(n.Parsed.Tags),
+		IsExcalidraw:     n.Parsed.IsExcalidraw,
+		Frontmatter:      cloneMap(n.Parsed.Frontmatter),
+		Headings:         cloneSlice(n.Parsed.Headings),
+		Blocks:           cloneSlice(n.Parsed.Blocks),
+		Links:            links,
+		Backlinks:        nonNilSlice(idx.filterBacklinksLocked(rel, filter)),
+		UnlinkedMentions: nonNilSlice(idx.unlinkedMentionsLocked(rel, defaultUnlinkedMentionLimit, filter)),
+		Tags:             cloneSlice(n.Parsed.Tags),
 	}
 }
 

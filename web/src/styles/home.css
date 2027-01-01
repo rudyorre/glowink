@@ -658,6 +658,65 @@
   overflow: hidden;
 }
 
+.mention-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  border-radius: 7px;
+  padding: 6px 7px 6px 9px;
+  margin-bottom: 4px;
+  transition: background 0.12s;
+}
+
+.mention-card:hover {
+  background: var(--bg-hover);
+}
+
+.mention-main {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mention-context mark {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 500;
+}
+
+.mention-link-btn {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  color: var(--text-secondary);
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+
+.mention-link-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mention-link-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .outgoing-item {
   display: flex;
   align-items: center;
