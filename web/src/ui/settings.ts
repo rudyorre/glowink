@@ -78,6 +78,8 @@ export interface SettingsDialogOptions {
   hideVimOption?: boolean;
   hotkeys?: ResolvedHotkeys;
   initialTab?: SettingsTabId;
+  initialScrollTops?: Partial<Record<SettingsTabId, number>>;
+  onStateSnapshot?: (tab: SettingsTabId, scrollTops: Partial<Record<SettingsTabId, number>>) => void;
   onPreviewTheme?: (mode: ThemeMode, colorTheme: ColorThemeId) => void;
   onPreviewHomeAscii?: (style: HomeAsciiStyleId) => void;
   onPreviewFonts?: (fonts: FontSettings) => void;
@@ -572,8 +574,20 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
         : "general";
     const tabBtns = new Map<SettingsTabId, HTMLButtonElement>();
     const tabPanels = new Map<SettingsTabId, HTMLElement>();
+    const tabScrollTops: Partial<Record<SettingsTabId, number>> = {
+      ...(opts.initialScrollTops ?? {}),
+    };
 
-    const setActiveTab = (tab: SettingsTabId) => {
+    const form = document.createElement("form");
+    form.className = "settings-form";
+
+    const body = document.createElement("div");
+    body.className = "settings-body";
+
+    const setActiveTab = (tab: SettingsTabId, savePrevScroll = true) => {
+      if (savePrevScroll) {
+        tabScrollTops[activeTab] = body.scrollTop;
+      }
       activeTab = tab;
       for (const [id, btn] of tabBtns.entries()) {
         const isCurrent = id === tab;
@@ -583,6 +597,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       for (const [id, panel] of tabPanels.entries()) {
         panel.classList.toggle("is-hidden", id !== tab);
       }
+      body.scrollTop = tabScrollTops[tab] ?? 0;
     };
 
     for (const def of tabDefs) {
@@ -596,12 +611,6 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       tabsBar.appendChild(btn);
       tabBtns.set(def.id, btn);
     }
-
-    const form = document.createElement("form");
-    form.className = "settings-form";
-
-    const body = document.createElement("div");
-    body.className = "settings-body";
 
     // --- Tab 1: General (Vault + Daily Notes) ---
     const generalPanel = document.createElement("div");
@@ -1300,7 +1309,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       editorPanel,
       ...(opts.hideVimOption ? [] : [shortcutsPanel]),
     );
-    setActiveTab(activeTab);
+    setActiveTab(activeTab, false);
 
     // Sticky Footer
     const footer = document.createElement("div");
@@ -1417,6 +1426,8 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     const unbindViewport = bindVisualViewport(backdrop);
 
     const finish = (saved: boolean) => {
+      tabScrollTops[activeTab] = body.scrollTop;
+      opts.onStateSnapshot?.(activeTab, { ...tabScrollTops });
       clearPreviewWebFonts();
       if (!saved) {
         opts.onPreviewTheme?.(initialThemeMode, initialColorTheme);
@@ -1516,10 +1527,19 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     });
 
     window.addEventListener("keydown", onKey, true);
-    if (activeTab === "general") {
-      vaultSelect.focus();
+    const savedScrollTop = tabScrollTops[activeTab] ?? 0;
+    body.scrollTop = savedScrollTop;
+    if (activeTab === "general" && savedScrollTop === 0) {
+      vaultSelect.focus({ preventScroll: true });
     } else {
-      tabBtns.get(activeTab)?.focus();
+      tabBtns.get(activeTab)?.focus({ preventScroll: true });
+    }
+    if (savedScrollTop > 0) {
+      requestAnimationFrame(() => {
+        if (body.isConnected) {
+          body.scrollTop = savedScrollTop;
+        }
+      });
     }
   });
 }

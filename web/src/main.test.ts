@@ -690,6 +690,13 @@ describe("Modal focus restoration", () => {
     await vi.waitFor(() => expect(document.querySelector(".settings-modal")).toBeNull());
     expect(window.localStorage.getItem("glowink.homeAscii")).toBe("off");
     expect(welcomeView.querySelector(".home-ascii-canvas")).toBeNull();
+
+    // Reopening Settings in the same session returns to the last tab (Appearance) without writing tab state to localStorage
+    root.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click();
+    await vi.waitFor(() => expect(document.querySelector(".settings-modal")).not.toBeNull());
+    expect(document.querySelector<HTMLButtonElement>(".settings-tab.is-active")?.textContent).toBe("Appearance");
+    document.querySelector<HTMLButtonElement>(".settings-close-btn")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".settings-modal")).toBeNull());
   });
 });
 

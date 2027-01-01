@@ -27,8 +27,8 @@ export const HOME_ASCII_STYLES: readonly HomeAsciiPreset[] = [
   {
     id: "squids",
     name: "Glow Squids",
-    description: "Swimming articulated ASCII squids & ink puffs",
-    glyph: "/*+*\\",
+    description: "Minecraft-style swimming ASCII glow squids & ink puffs",
+    glyph: "|O O|",
   },
   {
     id: "pool",
@@ -148,12 +148,24 @@ interface ShimmerWave {
 interface SquidEntity {
   x: number;
   y: number;
-  vx: number;
-  vy: number;
+  angle: number;
+  targetAngle: number;
+  speed: number;
+  cycle: number;
+  period: number;
   size: "lg" | "md" | "sm";
   phase: number;
   depthAlpha: number;
-  boost: number;
+  darkTimer: number;
+  strokesUntilTurn: number;
+  fleeTimer: number;
+}
+
+interface SquidSprite {
+  rows: readonly string[];
+  ox: number;
+  oy: number;
+  roots: readonly (readonly [number, number])[];
 }
 
 interface InkPuff {
@@ -189,10 +201,172 @@ interface PoolDrop {
   strength: number;
 }
 
+interface CellEntry {
+  col: number;
+  row: number;
+  ch: string;
+  tint: number;
+  alpha: number;
+  priority: number;
+}
+
 const FRAME_INTERVAL_MS = 33; // ~30 fps for calm ambient motion
 const CELL_W = 7.6;
 const CELL_H = 13.4;
+const CELL_ASPECT = CELL_H / CELL_W;
 const FONT_SIZE_PX = 12;
+const DEFAULT_MONO_FONT = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+
+// Crisp 8-directional boxy Minecraft Glow Squid mantles (octants: 0=E, 1=SE, 2=S, 3=SW, 4=W, 5=NW, 6=N, 7=NE)
+const LG_SQUID_MANTLES: Record<number, SquidSprite> = {
+  0: {
+    rows: ["+-------+", "|O : * +|", "|  * : *|", "|O + : *|", "+-------+"],
+    ox: 0,
+    oy: -2,
+    roots: [[-1, -2], [-1, -1], [-1, 0], [-1, 1], [-1, 2]],
+  },
+  1: {
+    rows: [" +---+.  ", " | O : O|", " '* : * |", "  '+ * :|", "    '---+"],
+    ox: -3,
+    oy: -1,
+    roots: [[-3, 0], [-2, -1], [-1, -1], [0, -2], [1, -2]],
+  },
+  2: {
+    rows: ["+-------+", "| O   O |", "| : * : |", "| + : * |", "+-------+"],
+    ox: -4,
+    oy: 0,
+    roots: [[-3, -1], [-1.5, -1], [0, -1], [1.5, -1], [3, -1]],
+  },
+  3: {
+    rows: ["  .+---+ ", "|O : O | ", "| * : *' ", "|: * +'  ", "+---'    "],
+    ox: -5,
+    oy: -1,
+    roots: [[3, 0], [2, -1], [1, -1], [0, -2], [-1, -2]],
+  },
+  4: {
+    rows: ["+-------+", "|+ * : O|", "|* : *  |", "|* : + O|", "+-------+"],
+    ox: -8,
+    oy: -2,
+    roots: [[1, -2], [1, -1], [1, 0], [1, 1], [1, 2]],
+  },
+  5: {
+    rows: ["+---.    ", "|: * +.  ", "| * : *. ", "|O : O | ", "  '+---+ "],
+    ox: -5,
+    oy: -3,
+    roots: [[3, 0], [2, 1], [1, 1], [0, 2], [-1, 2]],
+  },
+  6: {
+    rows: ["+-------+", "| * : + |", "| : * : |", "| O   O |", "+-------+"],
+    ox: -4,
+    oy: -4,
+    roots: [[-3, 1], [-1.5, 1], [0, 1], [1.5, 1], [3, 1]],
+  },
+  7: {
+    rows: ["    .---+", "  .+ * :|", " .* : * |", " | O : O|", " +---+'  "],
+    ox: -3,
+    oy: -3,
+    roots: [[-3, 0], [-2, 1], [-1, 1], [0, 2], [1, 2]],
+  },
+};
+
+const MD_SQUID_MANTLES: Record<number, SquidSprite> = {
+  0: {
+    rows: ["+-----+", "|o * +|", "|o + *|", "+-----+"],
+    ox: 0,
+    oy: -1,
+    roots: [[-1, -1], [-1, 0], [-1, 1], [-1, 2]],
+  },
+  1: {
+    rows: ["+--+. ", "|o  o|", "'* :*|", "  '--+"],
+    ox: -2,
+    oy: -1,
+    roots: [[-2, 0], [-1, -1], [0, -1], [1, -2]],
+  },
+  2: {
+    rows: ["+-----+", "|o   o|", "|+ : *|", "+-----+"],
+    ox: -3,
+    oy: 0,
+    roots: [[-2, -1], [-0.7, -1], [0.7, -1], [2, -1]],
+  },
+  3: {
+    rows: [" .+--+ ", "|o  o| ", "|*: *' ", "+--'   "],
+    ox: -4,
+    oy: -1,
+    roots: [[2, 0], [1, -1], [0, -1], [-1, -2]],
+  },
+  4: {
+    rows: ["+-----+", "|+ * o|", "|* + o|", "+-----+"],
+    ox: -6,
+    oy: -1,
+    roots: [[1, -1], [1, 0], [1, 1], [1, 2]],
+  },
+  5: {
+    rows: ["+--.", "|*: *.", "|o  o|", " '+--+"],
+    ox: -4,
+    oy: -2,
+    roots: [[2, 0], [1, 1], [0, 1], [-1, 2]],
+  },
+  6: {
+    rows: ["+-----+", "|* : +|", "|o   o|", "+-----+"],
+    ox: -3,
+    oy: -3,
+    roots: [[-2, 1], [-0.7, 1], [0.7, 1], [2, 1]],
+  },
+  7: {
+    rows: ["  .--+", ".* :*|", "|o  o|", "+--+' "],
+    ox: -2,
+    oy: -2,
+    roots: [[-2, 0], [-1, 1], [0, 1], [1, 2]],
+  },
+};
+
+const SM_SQUID_MANTLES: Record<number, SquidSprite> = {
+  0: { rows: [".---.", "|o*+|", "'---'"], ox: 0, oy: -1, roots: [[-1, -1], [-1, 0], [-1, 1]] },
+  1: { rows: [" .--.", "|o*+|", " '--'"], ox: -2, oy: -1, roots: [[-2, 0], [-1, -1], [0, -1]] },
+  2: { rows: [".---.", "|o*o|", "'---'"], ox: -2, oy: 0, roots: [[-1, -1], [0, -1], [1, -1]] },
+  3: { rows: [".--. ", "|+*o|", "'--' "], ox: -3, oy: -1, roots: [[2, 0], [1, -1], [0, -1]] },
+  4: { rows: [".---.", "|+*o|", "'---'"], ox: -4, oy: -1, roots: [[1, -1], [1, 0], [1, 1]] },
+  5: { rows: [".--. ", "|+*o|", "'--' "], ox: -3, oy: -1, roots: [[2, 0], [1, 1], [0, 1]] },
+  6: { rows: [".---.", "|o*o|", "'---'"], ox: -2, oy: -2, roots: [[-1, 1], [0, 1], [1, 1]] },
+  7: { rows: [" .--.", "|o*+|", " '--'"], ox: -2, oy: -1, roots: [[-2, 0], [-1, 1], [0, 1]] },
+};
+
+function angleToOctant(angle: number): number {
+  const norm = ((angle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  return Math.round(norm / (Math.PI / 4)) % 8;
+}
+
+function wrapAngleDiff(target: number, current: number): number {
+  let d = (target - current) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function dirStroke(dx: number, dy: number): string {
+  const deg = ((Math.atan2(dy, dx) * 180) / Math.PI + 180) % 180;
+  if (deg < 22 || deg >= 158) return "-";
+  if (deg < 68) return "\\";
+  if (deg < 112) return "|";
+  return "/";
+}
+
+/**
+ * Minecraft squid propulsion tentacle flare curve across cycle [0, 1):
+ * 0.00 -> 0.22: rapid snap inward to streamlined jet thrust (flare -> 0.04)
+ * 0.22 -> 0.90: slow umbrella-like opening outward during glide (flare -> 0.95)
+ */
+export function minecraftSquidFlare(cycle: number): number {
+  const c = ((cycle % 1) + 1) % 1;
+  if (c < 0.22) {
+    const u = c / 0.22;
+    // Ease-out snap from open (0.95) to tight streamlined (0.04)
+    return 0.95 - (1 - Math.pow(1 - u, 2.4)) * 0.91;
+  }
+  const u = (c - 0.22) / 0.78;
+  // Smooth ease-in-out open back out to 0.95
+  return 0.04 + (0.5 - 0.5 * Math.cos(u * Math.PI)) * 0.91;
+}
 
 function parseCssColor(raw: string, fallback: Rgb): Rgb {
   const s = raw.trim();
@@ -257,6 +431,7 @@ export class HomeAsciiBackground {
   private canvas: HTMLCanvasElement | null = null;
   private ctx: CanvasRenderingContext2D | null = null;
   private resizeObserver: ResizeObserver | null = null;
+  private observedCard: HTMLElement | null = null;
   private motionQuery: MediaQueryList | null = null;
 
   private width = 0;
@@ -269,7 +444,7 @@ export class HomeAsciiBackground {
     baseInk: [80, 110, 112],
     glowInk: [13, 138, 128],
     alphaScale: 1.35,
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+    fontFamily: DEFAULT_MONO_FONT,
   };
 
   private rafId: number | null = null;
@@ -333,10 +508,12 @@ export class HomeAsciiBackground {
     if (this.style === style && (style === "off" || this.canvas)) return;
     this.style = style;
     this.initializedStyle = null;
+    this.initializedGridKey = "";
+    this.lastFrameMs = 0;
+    this.pointer.strength = 0;
     this.applyStyleMount();
     if (this.active && this.style !== "off") {
       this.refreshLayout();
-      this.renderFrame();
     }
     this.syncLoop();
   }
@@ -345,9 +522,9 @@ export class HomeAsciiBackground {
     if (this.destroyed) return;
     this.active = active;
     if (active && this.style !== "off") {
-      this.refreshTheme();
+      this.lastFrameMs = 0;
+      this.palette = this.readPalette();
       this.refreshLayout();
-      this.renderFrame();
     }
     this.syncLoop();
   }
@@ -362,6 +539,7 @@ export class HomeAsciiBackground {
 
   refreshLayout(): void {
     if (this.destroyed || !this.canvas) return;
+    this.observeCard();
     this.measureGeometry();
     this.ensureStyleState();
     if (this.active && this.style !== "off") {
@@ -386,6 +564,19 @@ export class HomeAsciiBackground {
     document.removeEventListener("visibilitychange", this.onVisibilityChangeBound);
     this.motionQuery?.removeEventListener?.("change", this.onMotionChangeBound);
     this.motionQuery = null;
+  }
+
+  private observeCard(): void {
+    if (!this.resizeObserver) return;
+    const card = this.container.querySelector<HTMLElement>(".welcome-box");
+    if (card === this.observedCard) return;
+    if (this.observedCard) {
+      this.resizeObserver.unobserve(this.observedCard);
+    }
+    this.observedCard = card;
+    if (card) {
+      this.resizeObserver.observe(card);
+    }
   }
 
   private applyStyleMount(): void {
@@ -421,6 +612,7 @@ export class HomeAsciiBackground {
           }
         });
         this.resizeObserver.observe(this.container);
+        this.observeCard();
       }
     }
 
@@ -432,12 +624,21 @@ export class HomeAsciiBackground {
   private unmountCanvas(): void {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.observedCard = null;
     this.container.removeEventListener("pointermove", this.onPointerMoveBound);
     this.container.removeEventListener("pointerdown", this.onPointerDownBound);
     this.container.removeEventListener("pointerleave", this.onPointerLeaveBound);
     this.canvas?.remove();
     this.canvas = null;
     this.ctx = null;
+    // Reset cached geometry so remounting a new <canvas> always syncs pixel dimensions from HTML's 300x150 default
+    this.width = 0;
+    this.height = 0;
+    this.cols = 0;
+    this.rows = 0;
+    this.initializedStyle = null;
+    this.initializedGridKey = "";
+    this.lastFrameMs = 0;
   }
 
   private readPalette(): AsciiPalette {
@@ -456,9 +657,17 @@ export class HomeAsciiBackground {
       cs.getPropertyValue("--text-secondary"),
       isDark ? [178, 184, 198] : [75, 85, 99],
     );
-    const mono =
-      cs.getPropertyValue("--font-monospace").trim() ||
-      "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+
+    // Read resolved CSS font-family from the canvas element itself (never raw var(...) tokens,
+    // which Canvas2D rejects and silently falls back to proportional 10px sans-serif).
+    let mono = "";
+    if (this.canvas) {
+      mono = window.getComputedStyle(this.canvas).fontFamily.replace(/\s+/g, " ").trim();
+    }
+    if (!mono || mono.includes("var(")) {
+      const rawVar = cs.getPropertyValue("--font-monospace").replace(/\s+/g, " ").trim();
+      mono = rawVar && !rawVar.includes("var(") ? rawVar : DEFAULT_MONO_FONT;
+    }
 
     return {
       isDark,
@@ -475,12 +684,14 @@ export class HomeAsciiBackground {
     const w = Math.max(0, Math.round(rect.width));
     const h = Math.max(0, Math.round(rect.height));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetW = Math.max(1, Math.round(w * dpr));
+    const targetH = Math.max(1, Math.round(h * dpr));
 
-    if (w !== this.width || h !== this.height) {
-      this.width = w;
-      this.height = h;
-      this.canvas.width = Math.max(1, Math.round(w * dpr));
-      this.canvas.height = Math.max(1, Math.round(h * dpr));
+    this.width = w;
+    this.height = h;
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
     }
 
     this.cols = Math.max(0, Math.floor(w / CELL_W));
@@ -532,73 +743,101 @@ export class HomeAsciiBackground {
       this.inkPuffs = [];
       this.spores = [];
       const rightMargin = this.cardBox.valid ? this.cols - this.cardBox.right : Math.round(this.cols * 0.25);
+      const leftMargin = this.cardBox.valid ? this.cardBox.left : Math.round(this.cols * 0.25);
+      const belowSpace = this.cardBox.valid ? this.rows - this.cardBox.bottom : Math.round(this.rows * 0.4);
       const belowTop = this.cardBox.valid ? this.cardBox.bottom + 5 : Math.round(this.rows * 0.55);
-      const lowerRow = Math.min(this.rows - 8, Math.max(belowTop, Math.round(this.rows * 0.72)));
-      const rightAnchorX =
-        this.cardBox.valid && rightMargin >= 11
-          ? this.cardBox.right + rightMargin * 0.54
-          : this.cols * 0.9;
-      const leftAnchorX = this.cardBox.valid ? Math.max(4, this.cardBox.left * 0.48) : this.cols * 0.12;
+      const lowerRow = Math.min(this.rows - 6, Math.max(belowTop, Math.round(this.rows * 0.76)));
+
+      const rightX =
+        this.cardBox.valid && rightMargin >= 16
+          ? this.cardBox.right + rightMargin * 0.52
+          : this.cols * 0.86;
+      const leftX =
+        this.cardBox.valid && leftMargin >= 14 ? leftMargin * 0.48 : this.cols * 0.14;
+
+      const makeSquid = (
+        x: number,
+        y: number,
+        angle: number,
+        size: "lg" | "md" | "sm",
+        cycle: number,
+        period: number,
+        phase: number,
+        depthAlpha: number,
+      ): SquidEntity => ({
+        x: Math.max(6, Math.min(this.cols - 6, x)),
+        y: Math.max(5, Math.min(this.rows - 5, y)),
+        angle,
+        targetAngle: angle,
+        speed: size === "lg" ? 1.8 : size === "md" ? 2.1 : 2.3,
+        cycle,
+        period,
+        size,
+        phase,
+        depthAlpha,
+        darkTimer: 0,
+        strokesUntilTurn: 1 + Math.floor(rand() * 2),
+        fleeTimer: 0,
+      });
 
       this.squids = [
-        {
-          x: this.cols * 0.78,
-          y: lowerRow,
-          vx: -1.1,
-          vy: -0.35,
-          size: "lg",
-          phase: 0.4,
-          depthAlpha: 1.0,
-          boost: 0,
-        },
-        {
-          x: this.cols * 0.2,
-          y: Math.min(this.rows - 6, lowerRow + 1),
-          vx: 1.25,
-          vy: -0.25,
-          size: "md",
-          phase: 2.3,
-          depthAlpha: 0.94,
-          boost: 0,
-        },
-        {
-          x: rightAnchorX,
-          y: Math.max(5, this.rows * 0.28),
-          vx: -0.75,
-          vy: 0.25,
-          size: "md",
-          phase: 4.0,
-          depthAlpha: 0.84,
-          boost: 0,
-        },
-        {
-          x: leftAnchorX,
-          y: Math.max(4, this.rows * 0.3),
-          vx: 0.65,
-          vy: 0.2,
-          size: "sm",
-          phase: 1.2,
-          depthAlpha: 0.8,
-          boost: 0,
-        },
-        {
-          x: this.cols * 0.48,
-          y: Math.min(this.rows - 4, Math.max(belowTop + 2, this.rows * 0.84)),
-          vx: 0.85,
-          vy: -0.2,
-          size: "sm",
-          phase: 3.4,
-          depthAlpha: 0.85,
-          boost: 0,
-        },
+        // Hero Minecraft Glow Squid patrolling the right flank / deep water
+        makeSquid(
+          rightMargin >= 18 ? rightX : this.cols * 0.74,
+          rightMargin >= 18 ? this.rows * 0.36 : lowerRow,
+          -Math.PI * 0.5,
+          "lg",
+          0.62,
+          2.8,
+          0.4,
+          1.0,
+        ),
+        // Second hero swimming diagonally up-left across the lower water
+        makeSquid(
+          this.cols * 0.66,
+          belowSpace >= 10 ? lowerRow : this.rows * 0.82,
+          -Math.PI * 0.75,
+          "lg",
+          0.14,
+          3.1,
+          3.2,
+          0.96,
+        ),
+        // Medium cruising squid on the left flank
+        makeSquid(leftX, this.rows * 0.42, -Math.PI * 0.25, "md", 0.18, 2.5, 1.9, 0.92),
+        // Medium cruising squid in lower-left open water
+        makeSquid(
+          this.cols * 0.26,
+          belowSpace >= 10 ? lowerRow : this.rows * 0.8,
+          0,
+          "md",
+          0.74,
+          2.7,
+          4.4,
+          0.9,
+        ),
+        // Two cute baby distant glow squids
+        makeSquid(
+          this.cols * 0.48,
+          Math.min(this.rows - 4, lowerRow + 1),
+          Math.PI,
+          "sm",
+          0.48,
+          2.3,
+          2.6,
+          0.84,
+        ),
+        makeSquid(
+          rightX,
+          Math.min(this.rows - 5, this.rows * 0.78),
+          -Math.PI * 0.5,
+          "sm",
+          0.08,
+          2.2,
+          5.1,
+          0.82,
+        ),
       ];
-      // Initial subtle ink puff behind hero squid
-      this.inkPuffs.push({
-        x: this.cols * 0.63,
-        y: Math.min(this.rows - 4, lowerRow + 2),
-        age: 1.2,
-        seed: 1,
-      });
     } else if (this.style === "pool") {
       this.poolDrops = [];
       const emb = this.getPoolEmblemAnchor();
@@ -644,7 +883,7 @@ export class HomeAsciiBackground {
         this.pointer.lastRippleRow = row;
         this.pushPoolRipple(col, row, 0.55, 3.8);
       }
-    } else if (!this.reducedMotion && this.style === "squids" && Math.random() < 0.18) {
+    } else if (!this.reducedMotion && this.style === "squids" && Math.random() < 0.15) {
       if (!this.isInsideCard(col, row) && this.spores.length < 36) {
         this.spores.push({
           x: col,
@@ -712,29 +951,34 @@ export class HomeAsciiBackground {
         }
       }
     } else if (this.style === "squids") {
+      // Authentic Minecraft Glow Squid startled reaction:
+      // glowing cyan ink cloud + brief bioluminescence dimming (darkTicks) + jet flee away!
       if (this.inkPuffs.length >= 6) this.inkPuffs.shift();
       this.inkPuffs.push({ x: col, y: row, age: 0, seed: Math.round(this.elapsed * 100) });
       for (const sq of this.squids) {
-        const dx = sq.x - col;
+        const dx = (sq.x - col) / CELL_ASPECT;
         const dy = sq.y - row;
-        const dist = Math.hypot(dx * 0.6, dy);
-        if (dist < 24) {
-          const push = (1 - dist / 24) * 5.2 + 1.8;
-          const norm = Math.max(0.5, Math.hypot(dx, dy));
-          sq.vx += (dx / norm) * push;
-          sq.vy += (dy / norm) * push * 0.7;
-          sq.boost = 1.0;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 22) {
+          const fleeAng = Math.atan2(dy || -0.5, dx || 0.5);
+          sq.targetAngle = fleeAng;
+          sq.angle = fleeAng;
+          sq.cycle = 0.02; // fire immediate jet-propulsion stroke!
+          sq.speed = (sq.size === "lg" ? 6.2 : 7.0) * (1.15 - (dist / 22) * 0.35);
+          sq.darkTimer = 1.6; // authentic MC glow squid temporary dim
+          sq.fleeTimer = 2.0;
+          sq.strokesUntilTurn = 2;
         }
       }
-      for (let i = 0; i < 8 && this.spores.length < 44; i++) {
-        const ang = (i / 8) * Math.PI * 2;
+      for (let i = 0; i < 10 && this.spores.length < 48; i++) {
+        const ang = (i / 10) * Math.PI * 2;
         this.spores.push({
           x: col,
           y: row,
-          vx: Math.cos(ang) * (2.8 + Math.random() * 1.6),
-          vy: Math.sin(ang) * (1.4 + Math.random() * 0.9),
+          vx: Math.cos(ang) * (3.0 + Math.random() * 1.8),
+          vy: Math.sin(ang) * (1.5 + Math.random() * 0.9),
           age: 0,
-          life: 1.5 + Math.random() * 0.9,
+          life: 1.6 + Math.random() * 0.9,
           ch: i % 2 === 0 ? "*" : "+",
         });
       }
@@ -830,7 +1074,6 @@ export class HomeAsciiBackground {
         if (f.row - f.len > this.rows + 3) {
           f.row = -2 - Math.random() * 6;
         }
-        // Subtle parting near cursor
         if (this.pointer.strength > 0.1) {
           const dx = f.col + f.offsetX - this.pointer.col;
           const dy = f.row - f.len * 0.3 - this.pointer.row;
@@ -847,88 +1090,100 @@ export class HomeAsciiBackground {
         if (this.shimmerWaves[i].age > 3.2) this.shimmerWaves.splice(i, 1);
       }
     } else if (this.style === "squids") {
+      // Authentic Minecraft Squid / Glow Squid movement physics:
+      // rhythmic jet-propulsion bursts along heading + water drag coasting + tentacle flare/snap + lazy random turns!
       for (const sq of this.squids) {
-        const pulse = Math.sin(this.elapsed * 2.1 + sq.phase);
-        const speedBase = sq.size === "lg" ? 1.55 : sq.size === "md" ? 1.9 : 2.2;
-        const thrust = pulse > 0.55 ? 1.55 : 0.72;
-        sq.boost = Math.max(0, sq.boost - dt * 1.4);
+        const prevCycle = sq.cycle;
+        const speedMult = sq.fleeTimer > 0 ? 1.75 : 1.0;
+        sq.cycle = (sq.cycle + (dt / sq.period) * speedMult) % 1;
+        sq.darkTimer = Math.max(0, sq.darkTimer - dt);
+        sq.fleeTimer = Math.max(0, sq.fleeTimer - dt);
 
-        // Gentle organic wander
-        sq.vx += Math.sin(this.elapsed * 0.45 + sq.phase * 1.7) * dt * 0.55;
-        sq.vy += Math.cos(this.elapsed * 0.55 + sq.phase * 2.3) * dt * 0.35;
+        // New jet-propulsion stroke triggers at cycle wrap (tentacles snap together -> surge forward!)
+        if (sq.cycle < prevCycle) {
+          const baseBurst = sq.size === "lg" ? 3.8 : sq.size === "md" ? 4.3 : 4.7;
+          sq.speed = baseBurst * (sq.fleeTimer > 0 ? 1.45 : 1.0);
+          sq.strokesUntilTurn -= 1;
 
-        // Soft steering away from card center so squids prefer open canvas around & below card
-        if (this.cardBox.valid) {
-          const pad = sq.size === "lg" ? 5 : 3;
-          if (this.isInsideCard(sq.x, sq.y, pad)) {
-            const cx = (this.cardBox.left + this.cardBox.right) * 0.5;
-            const cy = (this.cardBox.top + this.cardBox.bottom) * 0.5;
-            const dx = sq.x - cx;
-            const dy = sq.y - cy;
-            const norm = Math.max(1, Math.hypot(dx, dy));
-            sq.vx += (dx / norm) * dt * 3.6;
-            sq.vy += (dy / norm) * dt * 2.8;
+          // Emit 1-2 Minecraft glow-squid cyan particles from the tail on each thrust!
+          if (this.spores.length < 40) {
+            const tailX = sq.x - Math.cos(sq.angle) * (sq.size === "lg" ? 4.5 : 2.8) * CELL_ASPECT;
+            const tailY = sq.y - Math.sin(sq.angle) * (sq.size === "lg" ? 4.5 : 2.8);
+            this.spores.push({
+              x: tailX + (Math.random() - 0.5) * 2.0,
+              y: tailY + (Math.random() - 0.5) * 1.2,
+              vx: -Math.cos(sq.angle) * 1.1 + (Math.random() - 0.5) * 0.6,
+              vy: -Math.sin(sq.angle) * 0.6 + (Math.random() - 0.5) * 0.4,
+              age: 0,
+              life: 1.8 + Math.random() * 1.1,
+              ch: Math.random() > 0.5 ? "+" : "*",
+            });
+          }
+
+          // Pick a new lazy random heading every 1-3 strokes (like SquidRandomMovementGoal)
+          if (sq.strokesUntilTurn <= 0 && sq.fleeTimer <= 0) {
+            sq.strokesUntilTurn = 1 + Math.floor(Math.random() * 2);
+            const delta = (Math.random() - 0.5) * Math.PI * 1.15;
+            sq.targetAngle = sq.angle + delta;
           }
         }
 
-        // Gentle curiosity / avoidance around pointer
+        // Smooth boundary & card-avoidance steering (pick open-water target heading!)
+        const padX = sq.size === "lg" ? 11 : sq.size === "md" ? 8 : 6;
+        const padY = sq.size === "lg" ? 7 : sq.size === "md" ? 5 : 4;
+        let steerX = 0;
+        let steerY = 0;
+        if (sq.x < padX) steerX += 1.4;
+        else if (sq.x > this.cols - padX) steerX -= 1.4;
+        if (sq.y < padY) steerY += 1.4;
+        else if (sq.y > this.rows - padY) steerY -= 1.4;
+
+        // Look ahead slightly so squids gracefully bank around .welcome-box rather than colliding
+        const aheadX = sq.x + Math.cos(sq.angle) * 7 * CELL_ASPECT;
+        const aheadY = sq.y + Math.sin(sq.angle) * 7;
+        if (this.cardBox.valid && (this.isInsideCard(sq.x, sq.y, 4) || this.isInsideCard(aheadX, aheadY, 2))) {
+          const cx = (this.cardBox.left + this.cardBox.right) * 0.5;
+          const cy = (this.cardBox.top + this.cardBox.bottom) * 0.5;
+          const dx = (sq.x - cx) / CELL_ASPECT;
+          const dy = sq.y - cy;
+          const norm = Math.max(0.5, Math.hypot(dx, dy));
+          steerX += (dx / norm) * 1.6;
+          steerY += (dy / norm) * 1.6;
+        }
+
+        // Gentle shyness when cursor gets right next to a squid
         if (this.pointer.strength > 0.15) {
-          const dx = this.pointer.col - sq.x;
-          const dy = this.pointer.row - sq.y;
-          const dist = Math.hypot(dx * 0.65, dy);
-          if (dist < 6 && dist > 0.2) {
-            // Back off politely if cursor is right on top of the squid
-            sq.vx -= (dx / dist) * dt * 4.2;
-            sq.vy -= (dy / dist) * dt * 3.0;
-          } else if (dist >= 8 && dist < 22) {
-            // Drift gently closer out of curiosity
-            sq.vx += (dx / dist) * dt * 0.9;
-            sq.vy += (dy / dist) * dt * 0.65;
+          const dx = (sq.x - this.pointer.col) / CELL_ASPECT;
+          const dy = sq.y - this.pointer.row;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 7 && dist > 0.2) {
+            steerX += (dx / dist) * 1.5;
+            steerY += (dy / dist) * 1.5;
           }
         }
 
-        // Clamp velocity smoothly
-        const maxV = speedBase * (1 + sq.boost * 1.6);
-        const spd = Math.hypot(sq.vx, sq.vy);
-        if (spd > maxV) {
-          sq.vx = (sq.vx / spd) * maxV;
-          sq.vy = (sq.vy / spd) * maxV;
+        if (steerX !== 0 || steerY !== 0) {
+          sq.targetAngle = Math.atan2(steerY, steerX);
         }
 
-        sq.x += sq.vx * thrust * dt;
-        sq.y += sq.vy * thrust * dt;
+        // Smooth body rotation (faster while coasting/gliding or steering away, steady during thrust)
+        const turnRate = steerX !== 0 || steerY !== 0 ? 3.2 : sq.cycle > 0.3 ? 1.8 : 0.9;
+        const diff = wrapAngleDiff(sq.targetAngle, sq.angle);
+        sq.angle += Math.max(-turnRate * dt, Math.min(turnRate * dt, diff));
 
-        // Soft boundary reflection inside viewport margins
-        const marginX = sq.size === "lg" ? 7 : 5;
-        const marginTop = sq.size === "lg" ? 5 : 4;
-        const marginBottom = sq.size === "lg" ? 8 : 5;
-        if (sq.x < marginX) {
-          sq.x = marginX;
-          sq.vx = Math.abs(sq.vx) + 0.5;
-        } else if (sq.x > this.cols - marginX) {
-          sq.x = this.cols - marginX;
-          sq.vx = -Math.abs(sq.vx) - 0.5;
-        }
-        if (sq.y < marginTop) {
-          sq.y = marginTop;
-          sq.vy = Math.abs(sq.vy) + 0.35;
-        } else if (sq.y > this.rows - marginBottom) {
-          sq.y = this.rows - marginBottom;
-          sq.vy = -Math.abs(sq.vy) - 0.35;
-        }
+        // Exponential water drag between propulsion strokes (authentic Minecraft surge -> slow coast!)
+        sq.speed *= Math.pow(0.24, dt);
+        const minDrift = 0.22;
+        const activeSpeed = Math.max(minDrift, sq.speed);
 
-        // Occasional ambient bioluminescent spore shed on pulse stroke
-        if (pulse > 0.92 && Math.random() < 0.08 && this.spores.length < 36) {
-          this.spores.push({
-            x: sq.x - sq.vx * 0.6,
-            y: sq.y + (sq.size === "lg" ? 5 : 3),
-            vx: -sq.vx * 0.25 + (Math.random() - 0.5) * 0.6,
-            vy: 0.4 + Math.random() * 0.4,
-            age: 0,
-            life: 2.2 + Math.random() * 1.2,
-            ch: Math.random() > 0.5 ? "+" : ".",
-          });
-        }
+        sq.x += Math.cos(sq.angle) * activeSpeed * CELL_ASPECT * dt;
+        sq.y += Math.sin(sq.angle) * activeSpeed * dt;
+
+        // Hard safety clamp within viewport
+        const minX = sq.size === "lg" ? 6 : 4;
+        const minY = sq.size === "lg" ? 5 : 3;
+        sq.x = Math.max(minX, Math.min(this.cols - minX, sq.x));
+        sq.y = Math.max(minY, Math.min(this.rows - minY, sq.y));
       }
 
       for (let i = this.inkPuffs.length - 1; i >= 0; i--) {
@@ -940,14 +1195,13 @@ export class HomeAsciiBackground {
         sp.age += dt;
         sp.x += sp.vx * dt;
         sp.y += sp.vy * dt;
-        sp.vx *= Math.pow(0.4, dt);
-        sp.vy *= Math.pow(0.5, dt);
+        sp.vx *= Math.pow(0.35, dt);
+        sp.vy *= Math.pow(0.45, dt);
         if (sp.age >= sp.life) this.spores.splice(i, 1);
       }
     } else if (this.style === "pool") {
       if (this.elapsed >= this.nextPoolDropAt) {
         this.nextPoolDropAt = this.elapsed + 1.8 + Math.random() * 1.6;
-        // Pick an open canvas spot for an ambient falling ink drop
         let targetCol = 4 + Math.random() * Math.max(2, this.cols - 8);
         let targetRow = 4 + Math.random() * Math.max(2, this.rows - 8);
         for (let attempt = 0; attempt < 5; attempt++) {
@@ -1012,7 +1266,20 @@ export class HomeAsciiBackground {
 
   renderFrame(): void {
     if (!this.canvas || this.style === "off") return;
+    if (this.width <= 0 || this.height <= 0 || this.cols < 4 || this.rows < 4) {
+      this.measureGeometry();
+    }
     if (this.width <= 0 || this.height <= 0 || this.cols < 4 || this.rows < 4) return;
+
+    // Guarantee canvas backing store always matches current CSS size * DPR
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const expectedW = Math.max(1, Math.round(this.width * dpr));
+    const expectedH = Math.max(1, Math.round(this.height * dpr));
+    if (this.canvas.width !== expectedW || this.canvas.height !== expectedH) {
+      this.canvas.width = expectedW;
+      this.canvas.height = expectedH;
+    }
+
     if (!this.ctx) {
       try {
         this.ctx = this.canvas.getContext("2d");
@@ -1024,7 +1291,6 @@ export class HomeAsciiBackground {
     this.ensureStyleState();
 
     const ctx = this.ctx;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, this.width, this.height);
     ctx.font = `500 ${FONT_SIZE_PX}px ${this.palette.fontFamily}`;
@@ -1125,7 +1391,6 @@ export class HomeAsciiBackground {
     const rightMargin = this.cardBox.valid ? cols - this.cardBox.right : cols;
     const belowSpace = this.cardBox.valid ? rows - this.cardBox.bottom : rows;
 
-    // Soft ambient bioluminescent motes
     const moteRand = mulberry32(4211);
     const moteCount = Math.min(48, Math.max(18, Math.floor((cols * rows) / 140)));
     for (let i = 0; i < moteCount; i++) {
@@ -1135,7 +1400,6 @@ export class HomeAsciiBackground {
       drawChar(mx, my, pulse > 0.82 ? "+" : ".", 0.85, 0.07 + pulse * 0.14);
     }
 
-    // Primary hero Glow Ink Sac cleanly placed in open right flank or open lower-right area
     const fitsFullRight = this.cardBox.valid && rightMargin >= 28;
     const fitsFullBelow = !this.cardBox.valid || belowSpace >= 14;
     const primaryGrid = fitsFullRight || fitsFullBelow ? LOGO_GRID : MINI_SAC;
@@ -1156,7 +1420,6 @@ export class HomeAsciiBackground {
         : Math.round(rows * 0.42);
     const mainSac = this.drawLogoSac(drawChar, primaryGrid, primaryCx, primaryCy, 0.98, 0);
 
-    // Companion delicate mini sac in opposite open space
     const leftMargin = this.cardBox.valid ? this.cardBox.left : cols;
     const fitsLeft = this.cardBox.valid && leftMargin >= 18;
     const miniCx = fitsLeft ? Math.round(leftMargin * 0.48) : Math.round(cols * 0.17);
@@ -1219,7 +1482,6 @@ export class HomeAsciiBackground {
       }
     }
 
-    // User click-spawned droplets & splashes
     for (const ud of this.userDrops) {
       const c = Math.round(ud.col);
       const r = Math.round(ud.row);
@@ -1240,7 +1502,6 @@ export class HomeAsciiBackground {
       drawChar(sp.col, sp.row, u < 0.3 ? "*" : ".", 1.0, 0.48 * fade);
     }
 
-    // Gentle glowing ink tide line along bottom
     for (let c = 3; c < cols - 3; c++) {
       const w = Math.sin(c * 0.22 + t * 0.8) * Math.cos(c * 0.09 - t * 0.45);
       if (w > 0.25) {
@@ -1266,7 +1527,6 @@ export class HomeAsciiBackground {
       return sampleLogoGrid(MINI_SAC, lx, ly);
     };
 
-    // Subtle tiled Glow Ink Sac watermark lattice (brightens under cursor & click shimmer waves)
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const lv = sampleTiledLogo(c, r);
@@ -1302,7 +1562,6 @@ export class HomeAsciiBackground {
       }
     }
 
-    // Soft liquid meniscus beads along top edge
     for (let c = 2; c < cols - 2; c += 3) {
       const p = 0.5 + 0.5 * Math.sin(t * 0.7 + c * 0.6);
       if (p > 0.38) {
@@ -1350,112 +1609,159 @@ export class HomeAsciiBackground {
     const cols = this.cols;
     const rows = this.rows;
 
-    // Ambient deep-sea plankton sparkles
+    // Priority cell buffer prevents any overlapping characters between tentacles, mantle, and particles
+    const cells = new Map<number, CellEntry>();
+    const put = (col: number, row: number, ch: string, tint: number, alpha: number, priority: number): void => {
+      if (col < 0 || col >= cols || row < 0 || row >= rows || alpha <= 0.012 || ch === " ") return;
+      const key = row * cols + col;
+      const prev = cells.get(key);
+      if (!prev || priority >= prev.priority) {
+        cells.set(key, { col, row, ch, tint, alpha, priority });
+      }
+    };
+
+    // Ambient deep-sea plankton sparkles (priority 0)
     const plankRand = mulberry32(9013);
     const plankCount = Math.min(54, Math.max(20, Math.floor((cols * rows) / 120)));
     for (let i = 0; i < plankCount; i++) {
       const px = Math.floor(plankRand() * cols);
       const py = Math.floor(plankRand() * rows);
       const tw = 0.5 + 0.5 * Math.sin(t * 1.5 + plankRand() * 8);
-      drawChar(px, py, tw > 0.82 ? "+" : tw > 0.55 ? "." : "'", 0.84, 0.07 + tw * 0.15);
+      put(px, py, tw > 0.82 ? "+" : tw > 0.55 ? "." : "'", 0.84, 0.07 + tw * 0.14, 0);
     }
 
-    // Glowing ink cloud puffs
+    // Glowing ink cloud puffs (priority 1)
     for (const puff of this.inkPuffs) {
       const progress = puff.age / 3.6;
       const fade = Math.sin(Math.min(1, progress) * Math.PI);
       const count = 16;
       for (let i = 0; i < count; i++) {
         const ang = (i / count) * Math.PI * 2 + puff.seed * 0.13;
-        const dist = (1.1 + progress * 4.2) * (0.65 + (i % 3) * 0.35);
+        const dist = (1.1 + progress * 4.4) * (0.65 + (i % 3) * 0.35);
         const cx = Math.round(puff.x + Math.cos(ang) * dist * 1.5);
         const cy = Math.round(puff.y + Math.sin(ang) * dist * 0.72);
         const ch = progress < 0.35 && i % 3 === 0 ? "*" : i % 2 === 0 ? "+" : ".";
-        drawChar(cx, cy, ch, 0.96, 0.32 * fade);
+        put(cx, cy, ch, 0.96, 0.34 * fade, 1);
       }
     }
 
-    // Drifting bioluminescent spores
+    // Drifting Minecraft glow-squid cyan particles (priority 1)
     for (const sp of this.spores) {
       const fade = Math.max(0, 1 - sp.age / sp.life);
-      drawChar(Math.round(sp.x), Math.round(sp.y), sp.ch, 0.98, 0.44 * fade);
+      put(Math.round(sp.x), Math.round(sp.y), sp.ch, 0.98, 0.44 * fade, 1);
     }
 
-    // Swimming articulated ASCII Glow Squids
+    // Minecraft Glow Squids (8-way boxy mantles + outward-flaring/snapping tentacles)
     for (const sq of this.squids) {
-      const pulse = Math.sin(t * 2.1 + sq.phase);
-      const bobY = Math.sin(t * 2.1 + sq.phase - 0.8) * 0.35;
+      const oct = angleToOctant(sq.angle);
+      const snapAngle = (oct * Math.PI) / 4;
+      const flare = minecraftSquidFlare(sq.cycle);
+      const darkFade = Math.min(1, sq.darkTimer / 1.4);
+      const glowDim = 1 - darkFade * 0.74;
       const x0 = Math.round(sq.x);
-      const y0 = Math.round(sq.y + bobY);
-      const driftX = Math.max(-1.6, Math.min(1.6, sq.vx * 0.55));
+      const y0 = Math.round(sq.y);
       const dAlpha = sq.depthAlpha;
 
-      if (sq.size === "lg") {
-        const hood =
-          pulse > 0.25
-            ? ["   .===.   ", "  /* + *\\  ", " | + * + | ", " | o   o | ", "  '-+-+-'  "]
-            : ["  .=====.  ", " /* + * +\\ ", "| + * + * |", "|  o   o  |", " '-+-+-+-' "];
-        const ox = x0 - 5;
-        const oy = y0 - 4;
-        for (let ri = 0; ri < hood.length; ri++) {
-          const line = hood[ri];
-          for (let ci = 0; ci < line.length; ci++) {
-            const ch = line[ci];
-            if (ch === " ") continue;
-            const isEye = ri === 3 && ch === "o";
-            const isSpot = ch === "*" || ch === "+";
-            const tw = isSpot ? 0.5 + 0.5 * Math.sin(t * 3.0 + ci * 0.8 + ri + sq.phase) : 0;
-            const tint = isEye ? 1.0 : isSpot ? 0.96 : 0.42;
-            const alpha = (isEye ? 0.68 : isSpot ? 0.46 + tw * 0.24 : 0.3) * dAlpha;
-            drawChar(ox + ci, oy + ri, ch, tint, alpha);
-          }
+      const table =
+        sq.size === "lg"
+          ? LG_SQUID_MANTLES
+          : sq.size === "md"
+            ? MD_SQUID_MANTLES
+            : SM_SQUID_MANTLES;
+      const sprite = table[oct];
+      const tentLen = sq.size === "lg" ? 5.2 : sq.size === "md" ? 3.6 : 2.3;
+
+      // 1. Articulated Minecraft tentacles: flare cleanly outward along R = (-sin θ, cos θ)
+      const bX = -Math.cos(snapAngle);
+      const bY = -Math.sin(snapAngle);
+      const rX = -Math.sin(snapAngle);
+      const rY = Math.cos(snapAngle);
+      const roots = sprite.roots;
+      const projections = roots.map(([rx, ry]) => (rx / CELL_ASPECT) * rX + ry * rY);
+      const maxProj = Math.max(0.001, ...projections.map((p) => Math.abs(p)));
+
+      for (let ti = 0; ti < roots.length; ti++) {
+        const [rx, ry] = roots[ti];
+        const sideFrac = projections[ti] / maxProj;
+        const spread = sideFrac * (0.04 + flare * 0.45);
+        const cosS = Math.cos(spread);
+        const sinS = Math.sin(spread);
+        const tdx = bX * cosS + rX * sinS;
+        const tdy = bY * cosS + rY * sinS;
+        const stroke = dirStroke(tdx, tdy);
+        const pixelSteps = Math.max(3, Math.ceil(tentLen * Math.hypot(tdx * CELL_ASPECT, tdy)) + 1);
+
+        for (let si = 0; si < pixelSteps; si++) {
+          const frac = si / Math.max(1, pixelSteps - 1);
+          const dist = frac * tentLen;
+          const sway = Math.sin(t * 2.2 + sq.phase + ti * 0.7) * 0.12 * frac;
+          const gc = Math.round(x0 + rx + (tdx * dist + rX * sway) * CELL_ASPECT);
+          const gr = Math.round(y0 + ry + (tdy * dist + rY * sway));
+          const fade = 1 - frac * 0.78;
+          const isTip = si === pixelSteps - 1;
+          const isSpark = sq.size === "lg" && si === Math.floor(pixelSteps * 0.45) && ti % 2 === 1;
+          const ch = isTip ? "." : isSpark ? ":" : stroke;
+          const tint = (isSpark ? 0.98 : 0.56) * glowDim;
+          const alpha = (0.16 + fade * 0.34) * dAlpha;
+          put(gc, gr, ch, tint, alpha, 2);
         }
-        const tentCols = [-3, -1.5, 0, 1.5, 3];
-        tentCols.forEach((tx, ti) => {
-          const tLen = ti === 2 ? 6 : ti === 1 || ti === 3 ? 5 : 4;
-          for (let s = 1; s <= tLen; s++) {
-            const sway = Math.sin(t * 2.5 - s * 0.72 + sq.phase + ti * 0.7) * (0.4 + s * 0.16);
-            const spread = tx * (1 - pulse * 0.14 + s * 0.03);
-            const col = Math.round(x0 + spread + sway - driftX * s * 0.35);
-            const row = oy + 4 + s;
-            const fade = 1 - s / (tLen + 1.8);
-            const ch = s === tLen ? "." : sway > 0.35 ? ")" : sway < -0.35 ? "(" : "|";
-            const isSpark = s % 3 === 0 && s < tLen;
-            drawChar(col, row, isSpark ? ":" : ch, isSpark ? 0.95 : 0.52, (0.16 + fade * 0.34) * dAlpha);
-          }
-        });
-      } else if (sq.size === "md") {
-        const hood = [" .===. ", "/*+*+*\\", "| o o |", " '-+-' "];
-        const ox = x0 - 3;
-        const oy = y0 - 3;
-        for (let ri = 0; ri < hood.length; ri++) {
-          const line = hood[ri];
-          for (let ci = 0; ci < line.length; ci++) {
-            const ch = line[ci];
-            if (ch === " ") continue;
-            const isGlow = ch === "*" || ch === "+" || ch === "o";
-            drawChar(ox + ci, oy + ri, ch, isGlow ? 0.95 : 0.42, (isGlow ? 0.52 : 0.28) * dAlpha);
-          }
-        }
-        [-1.6, 0, 1.6].forEach((tx, ti) => {
-          for (let s = 1; s <= 4; s++) {
-            const sway = Math.sin(t * 2.7 - s * 0.8 + sq.phase + ti) * 0.65;
-            const col = Math.round(x0 + tx + sway - driftX * s * 0.25);
-            const row = oy + 3 + s;
-            const fade = 1 - s / 5.5;
-            const ch = s === 4 ? "." : sway > 0.2 ? ")" : sway < -0.2 ? "(" : "|";
-            drawChar(col, row, ch, 0.62, (0.14 + fade * 0.28) * dAlpha);
-          }
-        });
-      } else {
-        drawChar(x0, y0 - 1, "^", 0.88, 0.36 * dAlpha);
-        drawChar(x0 - 1, y0, "(", 0.45, 0.26 * dAlpha);
-        drawChar(x0, y0, "*", 0.95, 0.42 * dAlpha);
-        drawChar(x0 + 1, y0, ")", 0.45, 0.26 * dAlpha);
-        drawChar(x0 - 1, y0 + 1, "/", 0.5, 0.22 * dAlpha);
-        drawChar(x0, y0 + 1, "|", 0.55, 0.24 * dAlpha);
-        drawChar(x0 + 1, y0 + 1, "\\", 0.5, 0.22 * dAlpha);
       }
+
+      // 2. Boxy Minecraft Glow Squid mantle (priority 4 / eyes priority 5)
+      for (let ri = 0; ri < sprite.rows.length; ri++) {
+        const line = sprite.rows[ri];
+        for (let ci = 0; ci < line.length; ci++) {
+          const ch = line[ci];
+          if (ch === " ") continue;
+          const isEye = ch === "O" || ch === "o";
+          const isInnerPlus =
+            ch === "+" && ci > 0 && ci < line.length - 1 && ri > 0 && ri < sprite.rows.length - 1;
+          const isSpot = ch === "*" || isInnerPlus;
+          const isFill = ch === ":";
+          const tw = isSpot ? 0.5 + 0.5 * Math.sin(t * 2.8 + ci * 0.9 + ri * 1.1 + sq.phase) : 0;
+          const renderCh = isSpot && tw > 0.78 && darkFade < 0.2 ? "#" : ch;
+          const tint = isEye
+            ? 1.0
+            : isSpot
+              ? 0.98 * glowDim
+              : isFill
+                ? 0.38 * glowDim
+                : 0.45 * glowDim;
+          const alpha =
+            (isEye
+              ? 0.74
+              : isSpot
+                ? (0.44 + tw * 0.26) * (0.4 + 0.6 * glowDim)
+                : isFill
+                  ? 0.24
+                  : 0.36) * dAlpha;
+          put(x0 + sprite.ox + ci, y0 + sprite.oy + ri, renderCh, tint, alpha, isEye ? 5 : 4);
+        }
+      }
+
+      // 3. Orbiting Minecraft glow-squid cyan sparkles around the mantle
+      if (sq.size !== "sm" && darkFade < 0.5) {
+        const bCos = Math.cos(snapAngle);
+        const bSin = Math.sin(snapAngle);
+        const auraPts: ReadonlyArray<readonly [number, number]> = [
+          [3.1, -2.5],
+          [2.3, 2.7],
+          [-3.4, -2.2],
+          [-4.1, 2.0],
+        ];
+        for (let i = 0; i < auraPts.length; i++) {
+          const [pf, ps] = auraPts[i];
+          const tw = 0.5 + 0.5 * Math.sin(t * 2.3 + i * 1.8 + sq.phase);
+          if (tw < 0.35) continue;
+          const gc = Math.round(x0 + (pf * bCos - ps * bSin) * CELL_ASPECT);
+          const gr = Math.round(y0 + (pf * bSin + ps * bCos));
+          put(gc, gr, tw > 0.74 ? "*" : "+", 1.0 * glowDim, (0.18 + tw * 0.32) * dAlpha * glowDim, 1);
+        }
+      }
+    }
+
+    for (const cell of cells.values()) {
+      drawChar(cell.col, cell.row, cell.ch, cell.tint, cell.alpha);
     }
   }
 
@@ -1530,7 +1836,6 @@ export class HomeAsciiBackground {
       }
     }
 
-    // Falling drops about to strike the pool
     for (const pd of this.poolDrops) {
       const c = Math.round(pd.col);
       const r = Math.round(pd.row);

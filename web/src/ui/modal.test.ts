@@ -674,4 +674,60 @@ describe("Quick Switcher modal", () => {
     await expect(savePromise).resolves.toBe(true);
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ homeAscii: "pool" }));
   });
+
+  it("remembers active settings tab and per-tab scroll position via onStateSnapshot / initialScrollTops", async () => {
+    const snapshots: Array<{ tab: string; scrollTops: Record<string, number | undefined> }> = [];
+    const baseOpts = {
+      activeVault: "",
+      vimMode: true,
+      showLineNumber: true,
+      configs: [
+        {
+          vault: "",
+          label: "vault",
+          enabled: true,
+          folder: "",
+          format: "YYYY-MM-DD",
+          template: "",
+          hasCustomConfig: false,
+        },
+      ],
+      onStateSnapshot: (tab: string, scrollTops: Record<string, number | undefined>) => {
+        snapshots.push({ tab, scrollTops });
+      },
+      onSave: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const p1 = openSettingsDialog(baseOpts);
+    const tabs1 = Array.from(document.querySelectorAll<HTMLButtonElement>(".settings-tab"));
+    tabs1.find((t) => t.textContent === "Appearance")!.click();
+    const body1 = document.querySelector<HTMLElement>(".settings-body")!;
+    body1.scrollTop = 185;
+    document.querySelector<HTMLButtonElement>(".settings-close-btn")!.click();
+    await expect(p1).resolves.toBe(false);
+
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0].tab).toBe("appearance");
+    expect(snapshots[0].scrollTops.appearance).toBe(185);
+
+    // Reopening with the captured snapshot restores both tab and scrollTop
+    const p2 = openSettingsDialog({
+      ...baseOpts,
+      initialTab: snapshots[0].tab as "appearance",
+      initialScrollTops: snapshots[0].scrollTops,
+    });
+    const activeTabBtn = document.querySelector<HTMLButtonElement>(".settings-tab.is-active")!;
+    expect(activeTabBtn.textContent).toBe("Appearance");
+    expect(document.querySelector<HTMLElement>(".settings-body")!.scrollTop).toBe(185);
+
+    // Switching to Editor resets body scrollTop to 0, switching back restores 185
+    const tabs2 = Array.from(document.querySelectorAll<HTMLButtonElement>(".settings-tab"));
+    tabs2.find((t) => t.textContent === "Editor")!.click();
+    expect(document.querySelector<HTMLElement>(".settings-body")!.scrollTop).toBe(0);
+    tabs2.find((t) => t.textContent === "Appearance")!.click();
+    expect(document.querySelector<HTMLElement>(".settings-body")!.scrollTop).toBe(185);
+
+    document.querySelector<HTMLButtonElement>(".settings-close-btn")!.click();
+    await expect(p2).resolves.toBe(false);
+  });
 });

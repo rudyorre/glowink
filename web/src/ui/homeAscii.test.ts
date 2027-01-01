@@ -5,6 +5,7 @@ import {
   HomeAsciiBackground,
   LOGO_GRID,
   isHomeAsciiStyleId,
+  minecraftSquidFlare,
   resolveHomeAsciiStyle,
   sampleLogoGrid,
   type ActiveHomeAsciiStyleId,
@@ -196,5 +197,42 @@ describe("homeAscii helpers and background engine", () => {
     expect(rafSpy).not.toHaveBeenCalled();
     expect(host.querySelector(".home-ascii-canvas")).not.toBeNull();
     bgReduced.destroy();
+  });
+
+  it("resizes newly mounted canvas properly after toggling off and back on, resolves font without var(), and draws non-overlapping Minecraft squids", () => {
+    const { ctx, drawn } = makeMockCtx();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx);
+    vi.spyOn(window, "requestAnimationFrame").mockReturnValue(7);
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    document.documentElement.style.setProperty("--font-monospace", '"JetBrains Mono", var(--font-monospace-default)');
+
+    const { host } = makeHost(1040, 720);
+    const bg = new HomeAsciiBackground(host, "drip");
+    bg.setActive(true);
+
+    // Toggle off (unmounts canvas) -> switch to squids (mounts fresh canvas)
+    bg.setStyle("off");
+    expect(host.querySelector(".home-ascii-canvas")).toBeNull();
+
+    drawn.length = 0;
+    bg.setStyle("squids");
+    const canvas = host.querySelector<HTMLCanvasElement>(".home-ascii-canvas")!;
+    expect(canvas).not.toBeNull();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    expect(canvas.width).toBe(Math.round(1040 * dpr));
+    expect(canvas.height).toBe(Math.round(720 * dpr));
+    expect(ctx.font).not.toContain("var(");
+    expect(drawn.length).toBeGreaterThan(40);
+
+    // Zero duplicate (x, y) overdraws in Minecraft Glow Squids mode
+    const coords = new Set(drawn.map((d) => `${d.x.toFixed(1)},${d.y.toFixed(1)}`));
+    expect(coords.size).toBe(drawn.length);
+
+    // Authentic Minecraft tentacle flare curve: tight streamlined at end of thrust, flared wide at end of glide
+    expect(minecraftSquidFlare(0.22)).toBeLessThan(0.1);
+    expect(minecraftSquidFlare(0.95)).toBeGreaterThan(0.85);
+
+    bg.destroy();
+    document.documentElement.style.removeProperty("--font-monospace");
   });
 });

@@ -226,6 +226,8 @@ export class VaultApp {
   private saveInFlight: Promise<boolean> | null = null;
   private closeQuickSwitcher: (() => void) | null = null;
   private settingsOpen = false;
+  private lastSettingsTab: SettingsTabId = "general";
+  private lastSettingsScrollTops: Partial<Record<SettingsTabId, number>> = {};
 
   // DOM & Components
   private appEl!: HTMLElement;
@@ -2247,7 +2249,12 @@ export class VaultApp {
         showLineNumber: this.showLineNumber,
         hideVimOption: isMobileDevice(),
         hotkeys: this.hotkeys,
-        initialTab,
+        initialTab: initialTab ?? this.lastSettingsTab,
+        initialScrollTops: this.lastSettingsScrollTops,
+        onStateSnapshot: (tab, scrollTops) => {
+          this.lastSettingsTab = tab;
+          this.lastSettingsScrollTops = scrollTops;
+        },
         onPreviewTheme: (mode, color) => {
           applyThemeAttributes(mode, color);
           this.graphView?.refreshTheme();
@@ -2369,6 +2376,7 @@ export class VaultApp {
             // Ignore storage errors
           }
           this.applyVaultScope();
+          this.homeAscii?.refreshLayout();
 
           if (dailyChanged || fontsChanged || themeChanged || homeAsciiChanged || vimChanged || lineNumChanged || shortcutsChanged) {
             showToast("Settings saved", "success");
