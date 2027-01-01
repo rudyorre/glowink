@@ -255,8 +255,27 @@ func (idx *Index) RefreshIfStale() {
 	_ = idx.SyncIncremental()
 }
 
+// VaultChanges summarizes paths created, modified, or deleted during an incremental sync.
+type VaultChanges struct {
+	Updated     []string
+	Deleted     []string
+	DirsChanged bool
+}
+
+// Empty reports whether no vault paths changed.
+func (c VaultChanges) Empty() bool {
+	return len(c.Updated) == 0 && len(c.Deleted) == 0 && !c.DirsChanged
+}
+
 // SyncIncremental checks the filesystem against indexed metadata and updates only changed entries.
 func (idx *Index) SyncIncremental() error {
+	_, err := idx.SyncIncrementalChanges()
+	return err
+}
+
+// SyncIncrementalChanges checks the filesystem against indexed metadata, updates changed entries,
+// and returns the sorted list of updated and deleted vault-relative paths.
+func (idx *Index) SyncIncrementalChanges() (VaultChanges, error) {
 	// Snapshot current sizes/mtimes under read lock.
 	idx.mu.RLock()
 	knownNotes := make(map[string]fileMeta, len(idx.notes))
@@ -346,7 +365,7 @@ func (idx *Index) SyncIncremental() error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return VaultChanges{}, err
 	}
 
 	if len(newDirs) != len(knownDirs) || len(seenNotes) != len(knownNotes) || len(seenAssets) != len(knownAssets) {
@@ -358,29 +377,47 @@ func (idx *Index) SyncIncremental() error {
 	now := time.Now().UTC()
 	idx.lastCheck = now
 	if !changed {
-		return nil
+		return VaultChanges{}, nil
+	}
+
+	var delta VaultChanges
+	if len(newDirs) != len(knownDirs) {
+		delta.DirsChanged = true
+	} else {
+		for d := range newDirs {
+			if _, ok := knownDirs[d]; !ok {
+				delta.DirsChanged = true
+				break
+			}
+		}
 	}
 
 	for p := range idx.notes {
 		if _, ok := seenNotes[p]; !ok {
 			delete(idx.notes, p)
+			delta.Deleted = append(delta.Deleted, p)
 		}
 	}
 	for p, n := range updatedNotes {
 		idx.notes[p] = n
+		delta.Updated = append(delta.Updated, p)
 	}
 	for p := range idx.assets {
 		if _, ok := seenAssets[p]; !ok {
 			delete(idx.assets, p)
+			delta.Deleted = append(delta.Deleted, p)
 		}
 	}
 	for p, a := range updatedAssets {
 		idx.assets[p] = a
+		delta.Updated = append(delta.Updated, p)
 	}
 	idx.dirs = newDirs
 	idx.recomputeDerivedLocked()
 	idx.indexedAt = now
-	return nil
+	sort.Strings(delta.Updated)
+	sort.Strings(delta.Deleted)
+	return delta, nil
 }
 
 // UpdateNote immediately re-indexes a single note after a write.

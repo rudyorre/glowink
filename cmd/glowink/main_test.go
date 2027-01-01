@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rudyorre/glowink/internal/auth"
 )
@@ -45,12 +46,13 @@ func TestStartupSecurityGuard(t *testing.T) {
 
 func TestRunCreateToken(t *testing.T) {
 	var stdout, stderr bytes.Buffer
+	expiresAt := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
 	err := runCreateToken([]string{
 		"--name", "claude-projects",
 		"--access", "read",
 		"--allow", "Projects/,README.md",
 		"--deny", "Projects/Secret/**",
-		"--expires", "2027-01-01T00:00:00Z",
+		"--expires", expiresAt,
 	}, &stdout, &stderr)
 	if err != nil {
 		t.Fatalf("runCreateToken failed: %v", err)

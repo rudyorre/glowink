@@ -216,6 +216,7 @@ func runServe(args []string) error {
 		return err
 	case <-ctx.Done():
 		log.Println("glowink shutting down...")
+		srv.Close()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		return httpServer.Shutdown(shutdownCtx)

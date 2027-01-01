@@ -117,6 +117,15 @@ Validates and atomically updates `.obsidian/glowink-hotkeys.json` using Obsidian
 Fetches recent GitHub Releases for `rudyorre/glowink` (cached 1h in memory, graceful empty fallback if offline).
 - `200`: `{ "repoUrl": "https://github.com/rudyorre/glowink", "releases": [{ "tag": "v0.2.0", "name": "v0.2.0", "publishedAt": "...", "url": "...", "highlights": ["..."] }] }`
 
+### `GET /api/events`
+Authenticated Server-Sent Events (`text/event-stream`) stream delivering real-time vault change notifications (`event: vault`).
+- Emits an immediate `{"type":"connected"}` event on open, periodic `: ping` keepalives, and change events for both API mutations and external on-disk modifications:
+  - `{"type":"note_updated","path":"Projects/Spec.md","etag":"sha256-..."}`
+  - `{"type":"note_deleted","path":"Projects/Old.md"}`
+  - `{"type":"note_renamed","from":"Old.md","to":"New.md"}`
+  - `{"type":"vault_changed","updated":["..."],"deleted":["..."]}`
+- Events for scoped Bearer API tokens are filtered to paths and frontmatter permitted by the token's scope.
+
 ### `GET /api/tree`
 Returns the directory tree of vault notes and viewable assets (excluding `.git`, `.obsidian`, `.trash`, `.DS_Store`, `node_modules`). Folders sorted first, then files case-insensitively.
 - `200`:
@@ -177,6 +186,17 @@ Creates or updates a markdown note atomically (preserving CRLF if the existing f
 ```json
 { "error": "note modified externally", "code": "conflict", "currentEtag": "sha256-...", "currentMtime": "2026-12-26T09:40:30Z" }
 ```
+
+### `POST /api/note/append`
+Atomically appends Markdown content to the end of a note or under a target ATX heading (preserving CRLF line endings and optionally verifying `etag`), or directly to today's daily note when `daily: true`.
+- Query or body: `?path=<relpath>` or `path` in JSON body (mutually optional when `daily: true`).
+- Request: `{ "path"?: "Projects/Log.md", "content": "- [ ] Item", "heading"?: "Tasks", "createIfMissing"?: false, "createHeading"?: false, "headingLevel"?: 2, "etag"?: "sha256-...", "daily"?: false, "vault"?: "Projects", "from"?: "...", "date"?: "2026-12-31", "time"?: "09:15" }`
+- `200` (existing) / `201` (created):
+```json
+{ "path": "Projects/Log.md", "etag": "sha256-...", "mtime": "2026-12-31T23:00:00Z", "size": 580, "created": false, "headingCreated": false }
+```
+- `404`: note not found (`code: "not_found"`) or target heading not found when `createHeading` is false (`code: "heading_not_found"`).
+- `409`: ETag mismatch (`code: "conflict"`, `currentEtag`, `currentMtime`).
 
 ### `POST /api/note/rename`
 Renames or moves a note (or folder) within the vault. If `updateLinks` is omitted or `true`, updates `[[wikilinks]]` and `![[embeds]]` across vault markdown files referencing the moved note(s).

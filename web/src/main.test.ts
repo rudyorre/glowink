@@ -494,6 +494,87 @@ describe("Modal focus restoration", () => {
     expect(badge.textContent).toBe("v0.4.0-1-g51bed5f");
     expect(badge.href).toBe("https://github.com/rudyorre/glowink/compare/v0.4.0...51bed5f");
   });
+
+  it("auto-refreshes a clean note and surfaces conflict banner immediately for dirty notes on SSE vault events", async () => {
+    const listeners: Record<string, Array<(ev: MessageEvent) => void>> = {};
+    const closeSpy = vi.fn();
+    class FakeEventSource {
+      constructor(public url: string) {}
+      addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+        (listeners[type] ??= []).push(fn);
+      }
+      close() {
+        closeSpy();
+      }
+    }
+    vi.stubGlobal("EventSource", FakeEventSource);
+
+    try {
+      const mounted = await mountTestApp({ note: "README.md" });
+      app = mounted.app;
+      const { root } = mounted;
+
+      const emitVaultEvent = (payload: Record<string, unknown>) => {
+        for (const fn of listeners.vault ?? []) {
+          fn(new MessageEvent("vault", { data: JSON.stringify(payload) }));
+        }
+      };
+
+      const getNoteSpy = vi.spyOn(api, "getNote");
+
+      // 1. Clean buffer + external update with new ETag -> auto-refreshes editor cleanly
+      getNoteSpy.mockResolvedValueOnce({
+        path: "README.md",
+        name: "README.md",
+        content: "# Hello\n\nAppended by external agent.\n",
+        etag: "sha256-v2",
+        mtime: "2026-12-31T23:01:00Z",
+        size: 38,
+        isExcalidraw: false,
+        frontmatter: {},
+        headings: [{ level: 1, text: "Hello", line: 1 }],
+        links: [],
+        backlinks: [],
+        tags: [],
+      });
+      emitVaultEvent({ type: "note_updated", path: "README.md", etag: "sha256-v2" });
+
+      await vi.waitFor(() => {
+        expect(root.querySelector(".cm-content")?.textContent).toContain("Appended by external agent.");
+      });
+      expect(root.querySelector(".banner-conflict")?.classList.contains("is-hidden")).toBe(true);
+
+      // 2. Dirty buffer + external update -> shows conflict banner immediately without waiting for save
+      const view = (app as unknown as { editor: { view: { dispatch: (tr: unknown) => void } } }).editor.view;
+      view.dispatch({ changes: { from: 0, to: 0, insert: "Local unsaved edit\n" } });
+
+      getNoteSpy.mockResolvedValueOnce({
+        path: "README.md",
+        name: "README.md",
+        content: "# Hello\n\nAnother external edit.\n",
+        etag: "sha256-v3",
+        mtime: "2026-12-31T23:02:00Z",
+        size: 33,
+        isExcalidraw: false,
+        frontmatter: {},
+        headings: [{ level: 1, text: "Hello", line: 1 }],
+        links: [],
+        backlinks: [],
+        tags: [],
+      });
+      emitVaultEvent({ type: "note_updated", path: "README.md", etag: "sha256-v3" });
+
+      await vi.waitFor(() => {
+        expect(root.querySelector(".banner-conflict")?.classList.contains("is-hidden")).toBe(false);
+      });
+
+      app.destroy();
+      app = null;
+      expect(closeSpy).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("isReleaseVersion", () => {
