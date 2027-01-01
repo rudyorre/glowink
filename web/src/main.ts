@@ -210,6 +210,8 @@ export class VaultApp {
 
   private autosaveTimer: number | null = null;
   private previewTimer: number | null = null;
+  private vaultRefreshTimer: number | null = null;
+  private eventSource: EventSource | null = null;
   private saveInFlight: Promise<boolean> | null = null;
   private closeQuickSwitcher: (() => void) | null = null;
   private settingsOpen = false;
@@ -326,6 +328,11 @@ export class VaultApp {
   private teardown(): void {
     if (this.autosaveTimer !== null) window.clearTimeout(this.autosaveTimer);
     if (this.previewTimer !== null) window.clearTimeout(this.previewTimer);
+    if (this.vaultRefreshTimer !== null) window.clearTimeout(this.vaultRefreshTimer);
+    if (this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = null;
+    }
     this.saveStatus.destroy();
     if (this.closeQuickSwitcher) {
       this.closeQuickSwitcher();
@@ -397,6 +404,7 @@ export class VaultApp {
     }
 
     await Promise.all([this.refreshVaultData(), this.refreshGitStatus()]);
+    this.connectEventStream();
 
     // Open requested note from ?note=... or graph from ?view=graph or show home screen
     const urlParams = new URLSearchParams(window.location.search);
@@ -1515,6 +1523,143 @@ export class VaultApp {
     showToast("Reloaded latest version from vault.", "info");
   }
 
+  private connectEventStream(): void {
+    if (typeof EventSource === "undefined") return;
+    if (this.eventSource) {
+      this.eventSource.close();
+      this.eventSource = null;
+    }
+    const es = new EventSource("/api/events");
+    es.addEventListener("vault", (ev) => {
+      if (!(ev instanceof MessageEvent) || typeof ev.data !== "string") return;
+      try {
+        const parsed = JSON.parse(ev.data) as {
+          type?: string;
+          path?: string;
+          etag?: string;
+          from?: string;
+          to?: string;
+          updated?: string[];
+          deleted?: string[];
+        };
+        void this.handleVaultEvent(parsed);
+      } catch {
+        // Ignore malformed event payloads
+      }
+    });
+    this.eventSource = es;
+  }
+
+  private scheduleVaultRefresh(): void {
+    if (this.vaultRefreshTimer !== null) window.clearTimeout(this.vaultRefreshTimer);
+    this.vaultRefreshTimer = window.setTimeout(() => {
+      this.vaultRefreshTimer = null;
+      void Promise.all([this.refreshVaultData(), this.refreshGitStatus()]);
+    }, 300);
+  }
+
+  private async handleVaultEvent(ev: {
+    type?: string;
+    path?: string;
+    etag?: string;
+    from?: string;
+    to?: string;
+    updated?: string[];
+    deleted?: string[];
+  }): Promise<void> {
+    if (!ev.type || ev.type === "connected") return;
+    const curPath = this.currentNote?.path;
+
+    switch (ev.type) {
+      case "note_updated": {
+        if (curPath && ev.path === curPath) {
+          if ((ev.etag && ev.etag === this.currentEtag) || this.saveInFlight) {
+            return;
+          }
+          await this.handleCurrentNoteExternalChange(curPath);
+        }
+        this.scheduleVaultRefresh();
+        return;
+      }
+      case "note_deleted": {
+        if (curPath && ev.path === curPath) {
+          showToast("Current note was deleted externally.", "warning", 5000);
+        }
+        this.scheduleVaultRefresh();
+        return;
+      }
+      case "note_renamed": {
+        if (curPath && ev.from === curPath && ev.to) {
+          if (this.saveState === "saved" && this.currentContent === this.savedContent && !this.saveInFlight) {
+            await this.openNote(ev.to, { pushHistory: false });
+            showToast(`Note moved externally to ${ev.to}.`, "info", 3000);
+          } else {
+            showToast(`Current note was moved externally to ${ev.to}.`, "warning", 5000);
+          }
+        }
+        this.scheduleVaultRefresh();
+        return;
+      }
+      case "vault_changed": {
+        if (curPath && ev.deleted?.includes(curPath)) {
+          showToast("Current note was deleted externally.", "warning", 5000);
+        } else if (curPath && ev.updated?.includes(curPath) && !this.saveInFlight) {
+          await this.handleCurrentNoteExternalChange(curPath);
+        }
+        this.scheduleVaultRefresh();
+        return;
+      }
+    }
+  }
+
+  private async handleCurrentNoteExternalChange(path: string): Promise<void> {
+    try {
+      const latest = await api.getNote(path);
+      if (!this.currentNote || this.currentNote.path !== path) return;
+      if (latest.etag === this.currentEtag) return;
+
+      const isDirty =
+        this.currentContent !== this.savedContent ||
+        this.saveState === "unsaved" ||
+        this.saveState === "conflict";
+      if (isDirty) {
+        if (this.autosaveTimer !== null) {
+          window.clearTimeout(this.autosaveTimer);
+          this.autosaveTimer = null;
+        }
+        if (this.saveState !== "conflict") {
+          this.setSaveState("conflict");
+          showToast("Note was modified externally. Reload or overwrite above.", "warning", 5000);
+        }
+        return;
+      }
+
+      const normalized = latest.content.replace(/\r\n/g, "\n");
+      this.currentNote = latest;
+      this.currentContent = normalized;
+      this.savedContent = normalized;
+      this.currentEtag = latest.etag;
+      this.infoDrawer.render(latest);
+      this.preview.invalidateEmbedCache();
+
+      if (isExcalidrawNote(latest) && !this.excalidrawRawMode) {
+        this.renderExcalidrawCard(latest);
+      } else {
+        this.editor.replaceContentPreservingCursor(normalized);
+        this.preview.render(
+          normalized,
+          latest.path,
+          this.files,
+          latest.links ?? [],
+          this.assetPaths,
+        );
+      }
+      showToast("Updated externally — refreshed.", "info", 2500);
+    } catch {
+      // Ignore transient refresh failure
+    }
+  }
+
   private async handleToggleTask(taskIndex: number): Promise<void> {
     if (!this.currentNote) return;
     const updated = toggleTaskCheckbox(this.currentContent, taskIndex);
@@ -1931,6 +2076,7 @@ export class VaultApp {
               : "Already up to date";
       showToast(`Git Sync: ${summary}`, "success");
       await Promise.all([this.refreshVaultData(), this.refreshGitStatus()]);
+    this.connectEventStream();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Git sync failed", "error", 5000);
     }

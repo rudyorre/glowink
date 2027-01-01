@@ -30,6 +30,7 @@ type Server struct {
 	handler   http.Handler
 	version   string
 	changelog *changelogFetcher
+	events    *eventHub
 }
 
 // New constructs a Server implementing docs/API_CONTRACT.md.
@@ -42,6 +43,7 @@ func New(v *vault.Vault, idx *index.Index, authMgr *auth.Manager, gitClient *git
 		ui:        uiHandler,
 		version:   "dev",
 		changelog: newChangelogFetcher(defaultReleasesAPIURL),
+		events:    newEventHub(idx.SyncIncrementalChanges),
 	}
 
 	mux := http.NewServeMux()
@@ -54,16 +56,18 @@ func New(v *vault.Vault, idx *index.Index, authMgr *auth.Manager, gitClient *git
 	mux.HandleFunc("POST /api/auth/pin", s.auth.HandlePINLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.auth.HandleLogout)
 
-	// Vault Config & Tree
+	// Vault Config, Events & Tree
 	mux.HandleFunc("GET /api/config", s.handleConfig)
 	mux.HandleFunc("PUT /api/fonts", s.handlePutFonts)
 	mux.HandleFunc("PUT /api/hotkeys", s.handlePutHotkeys)
 	mux.HandleFunc("GET /api/changelog", s.handleChangelog)
+	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/tree", s.handleTree)
 
 	// Notes & Folders
 	mux.HandleFunc("GET /api/note", s.handleGetNote)
 	mux.HandleFunc("PUT /api/note", s.handlePutNote)
+	mux.HandleFunc("POST /api/note/append", s.handleAppendNote)
 	mux.HandleFunc("DELETE /api/note", s.handleDeleteNote)
 	mux.HandleFunc("POST /api/note/rename", s.handleRenameNote)
 	mux.HandleFunc("POST /api/folder", s.handleCreateFolder)
@@ -105,6 +109,20 @@ func New(v *vault.Vault, idx *index.Index, authMgr *auth.Manager, gitClient *git
 // ServeHTTP satisfies http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handler.ServeHTTP(w, r)
+}
+
+// Close stops active SSE streams and background vault watchers cleanly during shutdown.
+func (s *Server) Close() {
+	if s.events != nil {
+		s.events.close()
+	}
+}
+
+// SetEventPollInterval overrides the disk-change polling interval for SSE subscribers (useful in tests).
+func (s *Server) SetEventPollInterval(d time.Duration) {
+	if s.events != nil {
+		s.events.setPollInterval(d)
+	}
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -332,6 +350,7 @@ func (s *Server) handlePutNote(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_ = s.index.UpdateNote(res.Path)
+	s.events.publish(VaultEvent{Type: "note_updated", Path: res.Path, ETag: res.ETag})
 
 	status := http.StatusOK
 	if res.Created {
@@ -342,6 +361,151 @@ func (s *Server) handlePutNote(w http.ResponseWriter, r *http.Request) {
 		"etag":  res.ETag,
 		"mtime": res.Mtime.Format(time.RFC3339),
 		"size":  res.Size,
+	})
+}
+
+func (s *Server) handleAppendNote(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxNoteBodyBytes)
+	var req struct {
+		Path            string  `json:"path"`
+		Content         string  `json:"content"`
+		Heading         string  `json:"heading"`
+		CreateIfMissing bool    `json:"createIfMissing"`
+		CreateHeading   bool    `json:"createHeading"`
+		HeadingLevel    int     `json:"headingLevel"`
+		ETag            string  `json:"etag"`
+		Daily           bool    `json:"daily"`
+		Vault           *string `json:"vault"`
+		From            string  `json:"from"`
+		Date            string  `json:"date"`
+		Time            string  `json:"time"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload exceeds maximum size", "too_large")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid json body", "bad_request")
+		return
+	}
+
+	if strings.TrimSpace(req.Content) == "" {
+		writeError(w, http.StatusBadRequest, "content is required", "bad_request")
+		return
+	}
+
+	scope := auth.ScopeFromContext(r.Context())
+	targetPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if targetPath == "" {
+		targetPath = strings.TrimSpace(req.Path)
+	}
+
+	dailyCreated := false
+	if req.Daily {
+		now, ok := parseDailyDateTime(w, req.Date, req.Time)
+		if !ok {
+			return
+		}
+		explicitVault := req.Vault != nil
+		vaultName := ""
+		if explicitVault {
+			vaultName = *req.Vault
+		}
+		if scope != nil {
+			if strings.TrimSpace(req.From) != "" {
+				cleanFrom, err := vault.ValidatePath(req.From)
+				if err != nil {
+					writeVaultError(w, err)
+					return
+				}
+				if !scope.AllowPath(cleanFrom) {
+					writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+					return
+				}
+			}
+			cfg, err := s.vault.ResolveDailyNoteConfig(vaultName, req.From, explicitVault)
+			if err != nil {
+				writeVaultError(w, err)
+				return
+			}
+			resolvedDailyPath, err := vault.DailyNotePath(cfg, now)
+			if err != nil {
+				writeVaultError(w, err)
+				return
+			}
+			if !scope.AllowPath(resolvedDailyPath) || s.existingNoteOptedOut(resolvedDailyPath, scope) {
+				writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+				return
+			}
+		}
+		dailyRes, err := s.vault.EnsureDailyNote(vaultName, req.From, explicitVault, now)
+		if err != nil {
+			writeVaultError(w, err)
+			return
+		}
+		targetPath = dailyRes.Path
+		dailyCreated = dailyRes.Created
+	} else {
+		clean, err := vault.ValidateNotePath(targetPath)
+		if err != nil {
+			writeVaultError(w, err)
+			return
+		}
+		targetPath = clean
+		if scope != nil {
+			if !scope.AllowPath(clean) || s.existingNoteOptedOut(clean, scope) {
+				writeError(w, http.StatusForbidden, "path outside token scope", "forbidden")
+				return
+			}
+		}
+	}
+
+	res, err := s.vault.AppendNote(targetPath, req.Content, vault.AppendOptions{
+		Heading:         req.Heading,
+		CreateIfMissing: req.CreateIfMissing || req.Daily,
+		CreateHeading:   req.CreateHeading,
+		HeadingLevel:    req.HeadingLevel,
+		ExpectedETag:    req.ETag,
+	})
+	if err != nil {
+		var conflict *vault.ConflictError
+		if errors.As(err, &conflict) {
+			mtimeStr := ""
+			if !conflict.CurrentMtime.IsZero() {
+				mtimeStr = conflict.CurrentMtime.Format(time.RFC3339)
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":        "note modified externally",
+				"code":         "conflict",
+				"currentEtag":  conflict.CurrentETag,
+				"currentMtime": mtimeStr,
+			})
+			return
+		}
+		if errors.Is(err, vault.ErrHeadingNotFound) {
+			writeError(w, http.StatusNotFound, "target heading not found", "heading_not_found")
+			return
+		}
+		writeVaultError(w, err)
+		return
+	}
+
+	_ = s.index.UpdateNote(res.Path)
+	s.events.publish(VaultEvent{Type: "note_updated", Path: res.Path, ETag: res.ETag})
+
+	created := res.Created || dailyCreated
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, map[string]any{
+		"path":           res.Path,
+		"etag":           res.ETag,
+		"mtime":          res.Mtime.Format(time.RFC3339),
+		"size":           res.Size,
+		"created":        created,
+		"headingCreated": res.HeadingCreated,
 	})
 }
 
@@ -428,6 +592,11 @@ func (s *Server) handleRenameNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.index.Rebuild()
+	s.events.publish(VaultEvent{
+		Type: "note_renamed",
+		From: strings.TrimSuffix(req.From, "/"),
+		To:   strings.TrimSuffix(req.To, "/"),
+	})
 
 	if updatedFiles == nil {
 		updatedFiles = []string{}
@@ -463,6 +632,7 @@ func (s *Server) handleDeleteNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.index.RemovePath(clean)
+	s.events.publish(VaultEvent{Type: "note_deleted", Path: clean})
 
 	writeJSON(w, http.StatusOK, map[string]string{
 		"deleted":   clean,
@@ -498,8 +668,33 @@ func (s *Server) handleCreateFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.index.AddDir(clean)
+	s.events.publish(VaultEvent{Type: "vault_changed", Updated: []string{clean}})
 
 	writeJSON(w, http.StatusCreated, map[string]string{"path": clean})
+}
+
+func parseDailyDateTime(w http.ResponseWriter, rawDate, rawTime string) (time.Time, bool) {
+	now := time.Now()
+	if strings.TrimSpace(rawDate) == "" {
+		return now, true
+	}
+	parsedDate, err := time.Parse("2006-01-02", strings.TrimSpace(rawDate))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid date format (expected YYYY-MM-DD)", "bad_request")
+		return time.Time{}, false
+	}
+	hour, min, sec := now.Hour(), now.Minute(), now.Second()
+	if t := strings.TrimSpace(rawTime); t != "" {
+		if pt, err := time.Parse("15:04:05", t); err == nil {
+			hour, min, sec = pt.Hour(), pt.Minute(), pt.Second()
+		} else if pt, err := time.Parse("15:04", t); err == nil {
+			hour, min, sec = pt.Hour(), pt.Minute(), 0
+		} else {
+			writeError(w, http.StatusBadRequest, "invalid time format (expected HH:mm)", "bad_request")
+			return time.Time{}, false
+		}
+	}
+	return time.Date(parsedDate.Year(), parsedDate.Month(), parsedDate.Day(), hour, min, sec, 0, time.UTC), true
 }
 
 func (s *Server) handleDailyNote(w http.ResponseWriter, r *http.Request) {
@@ -515,25 +710,9 @@ func (s *Server) handleDailyNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now()
-	if strings.TrimSpace(req.Date) != "" {
-		parsedDate, err := time.Parse("2006-01-02", strings.TrimSpace(req.Date))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid date format (expected YYYY-MM-DD)", "bad_request")
-			return
-		}
-		hour, min, sec := now.Hour(), now.Minute(), now.Second()
-		if rawTime := strings.TrimSpace(req.Time); rawTime != "" {
-			if pt, err := time.Parse("15:04:05", rawTime); err == nil {
-				hour, min, sec = pt.Hour(), pt.Minute(), pt.Second()
-			} else if pt, err := time.Parse("15:04", rawTime); err == nil {
-				hour, min, sec = pt.Hour(), pt.Minute(), 0
-			} else {
-				writeError(w, http.StatusBadRequest, "invalid time format (expected HH:mm)", "bad_request")
-				return
-			}
-		}
-		now = time.Date(parsedDate.Year(), parsedDate.Month(), parsedDate.Day(), hour, min, sec, 0, time.UTC)
+	now, ok := parseDailyDateTime(w, req.Date, req.Time)
+	if !ok {
+		return
 	}
 
 	explicitVault := req.Vault != nil
@@ -577,6 +756,7 @@ func (s *Server) handleDailyNote(w http.ResponseWriter, r *http.Request) {
 	}
 	if res.Created {
 		_ = s.index.UpdateNote(res.Path)
+		s.events.publish(VaultEvent{Type: "note_updated", Path: res.Path})
 	}
 
 	status := http.StatusOK
@@ -672,6 +852,7 @@ func (s *Server) handlePostAsset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.index.UpdateAsset(clean, size, time.Now().UTC())
+	s.events.publish(VaultEvent{Type: "vault_changed", Updated: []string{clean}})
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"path": clean,
@@ -745,7 +926,10 @@ func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error(), "git_error")
 		return
 	}
-	_ = s.index.Rebuild()
+	changes, _ := s.index.SyncIncrementalChanges()
+	if !changes.Empty() {
+		s.events.publish(VaultEvent{Type: "vault_changed", Updated: changes.Updated, Deleted: changes.Deleted})
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -772,7 +956,10 @@ func (s *Server) handleGitSync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error(), "git_error")
 		return
 	}
-	_ = s.index.Rebuild()
+	changes, _ := s.index.SyncIncrementalChanges()
+	if !changes.Empty() {
+		s.events.publish(VaultEvent{Type: "vault_changed", Updated: changes.Updated, Deleted: changes.Deleted})
+	}
 	writeJSON(w, http.StatusOK, res)
 }
 
