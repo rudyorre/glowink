@@ -1231,6 +1231,35 @@ details.callout > summary.callout-title {
   border: 1px solid var(--border-subtle);
 }
 
+@keyframes anchor-highlight-flash {
+  0% {
+    background: var(--accent-soft);
+  }
+  70% {
+    background: var(--accent-soft);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+.cm-anchor-highlight {
+  animation: anchor-highlight-flash 1.6s ease-out;
+  border-radius: 4px;
+}
+
+.markdown-preview .is-anchor-highlight {
+  animation: anchor-highlight-flash 1.6s ease-out;
+  border-radius: 5px;
+}
+
+.markdown-preview .block-id-anchor {
+  display: inline-block;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
 /* --- Interactive Editable Table Widget --- */
 .cm-table-widget {
   margin: 12px 0;

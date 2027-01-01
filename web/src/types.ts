@@ -125,6 +125,28 @@ export interface Heading {
   line: number;
 }
 
+export interface BlockRef {
+  id: string;
+  line: number;
+}
+
+export interface UnlinkedMention {
+  path: string;
+  name: string;
+  line: number;
+  start: number;
+  end: number;
+  matched: string;
+  context: string;
+}
+
+export interface LinkMentionResponse {
+  sourcePath: string;
+  line: number;
+  link: string;
+  etag: string;
+}
+
 export interface NoteLink {
   raw: string;
   target: string;
@@ -151,8 +173,10 @@ export interface NoteResponse {
   isExcalidraw: boolean;
   frontmatter: Record<string, unknown>;
   headings: Heading[];
+  blocks?: BlockRef[];
   links: NoteLink[];
   backlinks: Backlink[];
+  unlinkedMentions?: UnlinkedMention[];
   tags: string[];
 }
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   createWikilinkResolver,
   extractExcalidrawTextPreview,
+  findAnchorLineInMarkdown,
   parseWikilinkInner,
   renderMarkdown,
   resolveParsedWikilink,
@@ -335,5 +336,33 @@ describe("OFM Markdown rendering", () => {
       "System Diagram",
       "Worker Pool",
     ]);
+  });
+
+  it("renders Obsidian block IDs as hidden anchor spans and locates heading and block lines", () => {
+    const doc = [
+      "---",
+      "title: Anchors",
+      "---",
+      "## **Release** Plan ^sec-plan",
+      "",
+      "Ship glowink v0.5.0 soon. ^ship-item",
+      "```",
+      "## Fake Heading",
+      "Fake ^ship-item",
+      "```",
+    ].join("\n");
+
+    const html = renderMarkdown(doc);
+    expect(html).toContain('data-heading="release plan"');
+    expect(html).toContain('data-block-id="sec-plan"');
+    expect(html).toContain(
+      '<p>Ship glowink v0.5.0 soon.<span class="block-id-anchor" data-block-id="ship-item"></span></p>',
+    );
+    expect(html).toContain("Fake ^ship-item");
+
+    expect(findAnchorLineInMarkdown(doc, "Release Plan")).toBe(4);
+    expect(findAnchorLineInMarkdown(doc, "^sec-plan")).toBe(4);
+    expect(findAnchorLineInMarkdown(doc, "^ship-item")).toBe(6);
+    expect(findAnchorLineInMarkdown(doc, "Fake Heading")).toBeNull();
   });
 });

@@ -43,8 +43,10 @@ import {
 import {
   escapeHtml,
   extractExcalidrawTextPreview,
+  findAnchorLineInMarkdown,
   isImagePath,
   isPdfPath,
+  normalizeHeadingAnchor,
   toggleTaskCheckbox,
   type ParsedWikilink,
 } from "./markdown";
@@ -56,6 +58,7 @@ import type {
   NoteResponse,
   SaveState,
   TreeNode,
+  UnlinkedMention,
   VaultConfig,
   ViewMode,
 } from "./types";
@@ -410,9 +413,10 @@ export class VaultApp {
     const urlParams = new URLSearchParams(window.location.search);
     const urlNote = urlParams.get("note");
     const urlView = urlParams.get("view");
+    const urlHash = window.location.hash ? decodeURIComponent(window.location.hash.slice(1)) : "";
     if (urlNote) {
       if (urlNote.toLowerCase().endsWith(".md")) {
-        await this.openNote(urlNote, { pushHistory: false });
+        await this.openNote(urlNote, { heading: urlHash || undefined, pushHistory: false });
       } else {
         this.openAsset(urlNote);
       }
@@ -705,6 +709,7 @@ export class VaultApp {
       onOpenNote: (path, line) => void this.openNote(path, { line }),
       onNavigateWikilink: (target, heading, resolvedPath) =>
         void this.navigateWikilink(target, heading, resolvedPath),
+      onLinkMention: (mention) => this.handleLinkMention(mention),
       onSelectTag: (tag) => this.openTagSearch(tag),
       onOpenGraph: () => void this.openGraph(),
       onClose: () => {
@@ -1052,6 +1057,18 @@ export class VaultApp {
     path: string,
     opts: { line?: number; heading?: string; pushHistory?: boolean; revealInSidebar?: boolean } = {},
   ): Promise<void> {
+    // Fast-path: navigating to a line/heading/block anchor inside the already-open note
+    if (this.currentNote && this.currentNote.path === path && !this.graphOpen && (opts.line || opts.heading)) {
+      if (!isExcalidrawNote(this.currentNote)) {
+        if (opts.line && opts.line > 0) {
+          this.editor.scrollToLine(opts.line);
+        } else if (opts.heading) {
+          this.jumpToAnchor(opts.heading);
+        }
+      }
+      return;
+    }
+
     // Flush unsaved edits on current note before switching
     if (this.currentNote && this.currentNote.path !== path) {
       if (this.saveState === "conflict") {
@@ -1129,13 +1146,8 @@ export class VaultApp {
         if (opts.line && opts.line > 0) {
           requestAnimationFrame(() => this.editor.scrollToLine(opts.line!));
         } else if (opts.heading) {
-          const matchedHeading = (note.headings ?? []).find(
-            (h) => h.text.trim().toLowerCase() === opts.heading!.trim().toLowerCase(),
-          );
-          requestAnimationFrame(() => {
-            if (matchedHeading) this.editor.scrollToLine(matchedHeading.line);
-            this.preview.scrollToHeading(opts.heading!);
-          });
+          const anchor = opts.heading;
+          requestAnimationFrame(() => this.jumpToAnchor(anchor));
         }
       }
     } catch (err) {
@@ -1504,8 +1516,10 @@ export class VaultApp {
       const updated = await api.getNote(path);
       if (!this.currentNote || this.currentNote.path !== path) return;
       this.currentNote.headings = updated.headings;
+      this.currentNote.blocks = updated.blocks;
       this.currentNote.links = updated.links;
       this.currentNote.backlinks = updated.backlinks;
+      this.currentNote.unlinkedMentions = updated.unlinkedMentions;
       this.currentNote.tags = updated.tags;
       this.currentNote.frontmatter = updated.frontmatter;
       this.infoDrawer.render(this.currentNote);
@@ -1708,6 +1722,51 @@ export class VaultApp {
     }
   }
 
+  private jumpToAnchor(anchor: string): void {
+    const trimmed = anchor.trim();
+    if (!trimmed || !this.currentNote) return;
+
+    let targetLine: number | null = null;
+    if (trimmed.startsWith("^")) {
+      const wantedId = trimmed.slice(1).trim().toLowerCase();
+      const matchedBlock = (this.currentNote.blocks ?? []).find(
+        (b) => b.id.trim().toLowerCase() === wantedId,
+      );
+      targetLine = matchedBlock?.line ?? findAnchorLineInMarkdown(this.currentContent, trimmed);
+    } else {
+      const wantedHeading = normalizeHeadingAnchor(trimmed);
+      const matchedHeading = (this.currentNote.headings ?? []).find(
+        (h) => normalizeHeadingAnchor(h.text) === wantedHeading,
+      );
+      targetLine = matchedHeading?.line ?? findAnchorLineInMarkdown(this.currentContent, trimmed);
+    }
+
+    if (targetLine !== null && targetLine > 0) {
+      this.editor.scrollToLine(targetLine, { highlight: true });
+    }
+    this.preview.scrollToAnchor(trimmed);
+  }
+
+  private async handleLinkMention(mention: UnlinkedMention): Promise<void> {
+    if (!this.currentNote) return;
+    const targetPath = this.currentNote.path;
+    try {
+      await api.linkMention({
+        sourcePath: mention.path,
+        targetPath,
+        line: mention.line,
+        matched: mention.matched,
+        start: mention.start,
+      });
+      await this.refreshCurrentNoteMeta(targetPath);
+      void this.refreshGitStatus();
+      const sourceTitle = mention.name.replace(/\.md$/i, "");
+      showToast(`Linked "${mention.matched}" in ${sourceTitle}.`, "success", 2500);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to link mention", "error");
+    }
+  }
+
   private async navigateWikilink(
     target: string,
     heading: string,
@@ -1715,14 +1774,10 @@ export class VaultApp {
   ): Promise<void> {
     const cleanTarget = target.trim();
 
-    // Same-note heading link [[#Heading]]
+    // Same-note heading or block-ID link ([[#Heading]] or [[#^block-id]])
     if (!cleanTarget && heading) {
       if (this.currentNote) {
-        const matched = (this.currentNote.headings ?? []).find(
-          (h) => h.text.trim().toLowerCase() === heading.trim().toLowerCase(),
-        );
-        if (matched) this.editor.scrollToLine(matched.line);
-        this.preview.scrollToHeading(heading);
+        this.jumpToAnchor(heading);
       }
       return;
     }

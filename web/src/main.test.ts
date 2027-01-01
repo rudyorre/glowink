@@ -575,6 +575,91 @@ describe("Modal focus restoration", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("jumps to heading and block-ID anchors and links unlinked mentions from the Info drawer", async () => {
+    const mounted = await mountTestApp({ note: "README.md" });
+    app = mounted.app;
+    const { root } = mounted;
+
+    const noteWithAnchors = {
+      path: "README.md",
+      name: "README.md",
+      content: "# Intro\n\nImportant paragraph ^key-point\n\n## Details\n\nMore text.\n",
+      etag: "sha256-anchor",
+      mtime: "2026-12-31T23:10:00Z",
+      size: 64,
+      isExcalidraw: false,
+      frontmatter: {},
+      headings: [
+        { level: 1, text: "Intro", line: 1 },
+        { level: 2, text: "Details", line: 5 },
+      ],
+      blocks: [{ id: "key-point", line: 3 }],
+      links: [],
+      backlinks: [],
+      unlinkedMentions: [
+        {
+          path: "Notes.md",
+          name: "Notes.md",
+          line: 4,
+          start: 10,
+          end: 16,
+          matched: "README",
+          context: "Check the README for setup",
+        },
+      ],
+      tags: [],
+    };
+
+    const getNoteSpy = vi.spyOn(api, "getNote").mockResolvedValue(noteWithAnchors);
+    const linkMentionSpy = vi.spyOn(api, "linkMention").mockResolvedValue({
+      sourcePath: "Notes.md",
+      line: 4,
+      link: "[[README]]",
+      etag: "sha256-notes-v2",
+    });
+
+    // Reload note with blocks & unlinked mentions and jump to ^key-point
+    await (
+      app as unknown as { openNote: (p: string, opts?: Record<string, unknown>) => Promise<void> }
+    ).openNote("README.md", { pushHistory: false });
+
+    (app as unknown as { jumpToAnchor: (a: string) => void }).jumpToAnchor("^key-point");
+    const editorView = (
+      app as unknown as { editor: { view: { state: { doc: { lineAt: (p: number) => { number: number } }; selection: { main: { head: number } } } } } }
+    ).editor.view;
+    expect(editorView.state.doc.lineAt(editorView.state.selection.main.head).number).toBe(3);
+
+    // Jump to heading anchor
+    (app as unknown as { jumpToAnchor: (a: string) => void }).jumpToAnchor("Details");
+    expect(editorView.state.doc.lineAt(editorView.state.selection.main.head).number).toBe(5);
+
+    // Unlinked Mentions section renders with one-click Link button
+    const linkBtn = root.querySelector<HTMLButtonElement>(".mention-link-btn")!;
+    expect(linkBtn).not.toBeNull();
+    expect(root.querySelector(".mention-context mark")?.textContent).toBe("README");
+
+    getNoteSpy.mockResolvedValueOnce({
+      ...noteWithAnchors,
+      backlinks: [{ path: "Notes.md", name: "Notes.md", line: 4, context: "Check the [[README]] for setup" }],
+      unlinkedMentions: [],
+    });
+
+    linkBtn.click();
+    await vi.waitFor(() => {
+      expect(linkMentionSpy).toHaveBeenCalledWith({
+        sourcePath: "Notes.md",
+        targetPath: "README.md",
+        line: 4,
+        matched: "README",
+        start: 10,
+      });
+    });
+    await vi.waitFor(() => {
+      expect(root.querySelector(".mention-link-btn")).toBeNull();
+      expect(root.querySelector(".backlink-item")).not.toBeNull();
+    });
+  });
 });
 
 describe("isReleaseVersion", () => {
