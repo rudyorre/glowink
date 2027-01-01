@@ -1529,11 +1529,8 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     window.addEventListener("keydown", onKey, true);
     const savedScrollTop = tabScrollTops[activeTab] ?? 0;
     body.scrollTop = savedScrollTop;
-    if (activeTab === "general" && savedScrollTop === 0) {
-      vaultSelect.focus({ preventScroll: true });
-    } else {
-      tabBtns.get(activeTab)?.focus({ preventScroll: true });
-    }
+    // Focus the active tab rather than vaultSelect so iOS Safari doesn't immediately open the native picker.
+    tabBtns.get(activeTab)?.focus({ preventScroll: true });
     if (savedScrollTop > 0) {
       requestAnimationFrame(() => {
         if (body.isConnected) {
