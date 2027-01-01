@@ -602,4 +602,132 @@ describe("Quick Switcher modal", () => {
     document.querySelector<HTMLButtonElement>(".settings-actions .btn-secondary")!.click();
     await expect(promise).resolves.toBe(false);
   });
+
+  it("live-previews homepage ASCII background toggle and 4 style cards, reverts on Cancel, and persists on Save", async () => {
+    const onPreviewHomeAscii = vi.fn();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const baseOpts = {
+      activeVault: "",
+      homeAscii: "drip" as const,
+      vimMode: true,
+      showLineNumber: true,
+      initialTab: "appearance" as const,
+      configs: [
+        {
+          vault: "",
+          label: "vault",
+          enabled: true,
+          folder: "",
+          format: "YYYY-MM-DD",
+          template: "",
+          hasCustomConfig: false,
+        },
+      ],
+      onPreviewHomeAscii,
+      onSave,
+    };
+
+    // Switch style -> toggle off -> toggle back on (restores last style) -> Cancel reverts to "drip"
+    const cancelPromise = openSettingsDialog(baseOpts);
+    const toggle = document.querySelector<HTMLInputElement>('input[name="homeAsciiEnabled"]')!;
+    const grid = document.querySelector<HTMLElement>(".ascii-style-grid")!;
+    const saveBtn = document.querySelector<HTMLButtonElement>('.settings-actions button[type="submit"]')!;
+
+    expect(toggle.checked).toBe(true);
+    expect(document.querySelectorAll(".ascii-style-card").length).toBe(4);
+    expect(saveBtn.disabled).toBe(true);
+
+    document.querySelector<HTMLButtonElement>('.ascii-style-card[data-home-ascii-style="squids"]')!.click();
+    expect(onPreviewHomeAscii).toHaveBeenLastCalledWith("squids");
+    expect(saveBtn.disabled).toBe(false);
+
+    // Toggle off -> previews "off" and marks style grid muted
+    toggle.checked = false;
+    toggle.dispatchEvent(new Event("change"));
+    expect(onPreviewHomeAscii).toHaveBeenLastCalledWith("off");
+    expect(grid.classList.contains("is-disabled")).toBe(true);
+
+    // Toggle back on -> restores "squids"
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event("change"));
+    expect(onPreviewHomeAscii).toHaveBeenLastCalledWith("squids");
+    expect(grid.classList.contains("is-disabled")).toBe(false);
+
+    // Cancel reverts preview back to initial "drip"
+    document.querySelector<HTMLButtonElement>(".settings-actions .btn-secondary")!.click();
+    await expect(cancelPromise).resolves.toBe(false);
+    expect(onPreviewHomeAscii).toHaveBeenLastCalledWith("drip");
+
+    // Re-open with "off", click a style card directly (auto-enables toggle), and Save
+    onPreviewHomeAscii.mockClear();
+    const savePromise = openSettingsDialog({ ...baseOpts, homeAscii: "off" });
+    const toggle2 = document.querySelector<HTMLInputElement>('input[name="homeAsciiEnabled"]')!;
+    expect(toggle2.checked).toBe(false);
+
+    document.querySelector<HTMLButtonElement>('.ascii-style-card[data-home-ascii-style="pool"]')!.click();
+    expect(toggle2.checked).toBe(true);
+    expect(onPreviewHomeAscii).toHaveBeenLastCalledWith("pool");
+
+    document.querySelector<HTMLFormElement>(".settings-form")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await expect(savePromise).resolves.toBe(true);
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ homeAscii: "pool" }));
+  });
+
+  it("remembers active settings tab and per-tab scroll position via onStateSnapshot / initialScrollTops", async () => {
+    const snapshots: Array<{ tab: string; scrollTops: Record<string, number | undefined> }> = [];
+    const baseOpts = {
+      activeVault: "",
+      vimMode: true,
+      showLineNumber: true,
+      configs: [
+        {
+          vault: "",
+          label: "vault",
+          enabled: true,
+          folder: "",
+          format: "YYYY-MM-DD",
+          template: "",
+          hasCustomConfig: false,
+        },
+      ],
+      onStateSnapshot: (tab: string, scrollTops: Record<string, number | undefined>) => {
+        snapshots.push({ tab, scrollTops });
+      },
+      onSave: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const p1 = openSettingsDialog(baseOpts);
+    const tabs1 = Array.from(document.querySelectorAll<HTMLButtonElement>(".settings-tab"));
+    tabs1.find((t) => t.textContent === "Appearance")!.click();
+    const body1 = document.querySelector<HTMLElement>(".settings-body")!;
+    body1.scrollTop = 185;
+    document.querySelector<HTMLButtonElement>(".settings-close-btn")!.click();
+    await expect(p1).resolves.toBe(false);
+
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0].tab).toBe("appearance");
+    expect(snapshots[0].scrollTops.appearance).toBe(185);
+
+    // Reopening with the captured snapshot restores both tab and scrollTop
+    const p2 = openSettingsDialog({
+      ...baseOpts,
+      initialTab: snapshots[0].tab as "appearance",
+      initialScrollTops: snapshots[0].scrollTops,
+    });
+    const activeTabBtn = document.querySelector<HTMLButtonElement>(".settings-tab.is-active")!;
+    expect(activeTabBtn.textContent).toBe("Appearance");
+    expect(document.querySelector<HTMLElement>(".settings-body")!.scrollTop).toBe(185);
+
+    // Switching to Editor resets body scrollTop to 0, switching back restores 185
+    const tabs2 = Array.from(document.querySelectorAll<HTMLButtonElement>(".settings-tab"));
+    tabs2.find((t) => t.textContent === "Editor")!.click();
+    expect(document.querySelector<HTMLElement>(".settings-body")!.scrollTop).toBe(0);
+    tabs2.find((t) => t.textContent === "Appearance")!.click();
+    expect(document.querySelector<HTMLElement>(".settings-body")!.scrollTop).toBe(185);
+
+    document.querySelector<HTMLButtonElement>(".settings-close-btn")!.click();
+    await expect(p2).resolves.toBe(false);
+  });
 });

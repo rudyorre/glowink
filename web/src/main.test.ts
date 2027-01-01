@@ -660,6 +660,44 @@ describe("Modal focus restoration", () => {
       expect(root.querySelector(".backlink-item")).not.toBeNull();
     });
   });
+
+  it("mounts the interactive homepage ASCII background from localStorage and persists changes via Settings", async () => {
+    window.localStorage.setItem("glowink.homeAscii", "squids");
+    const mounted = await mountTestApp({ note: undefined });
+    app = mounted.app;
+    const { root } = mounted;
+
+    const welcomeView = root.querySelector<HTMLElement>(".welcome-view")!;
+    expect(welcomeView.classList.contains("has-ascii-bg")).toBe(true);
+    expect(welcomeView.dataset.asciiStyle).toBe("squids");
+    expect(welcomeView.querySelector(".home-ascii-canvas")).not.toBeNull();
+
+    // Open Settings -> Appearance, toggle ASCII background off, Save -> canvas removed & persisted
+    root.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click();
+    await vi.waitFor(() => expect(document.querySelector(".settings-modal")).not.toBeNull());
+    const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>(".settings-tab"));
+    tabs.find((t) => t.textContent === "Appearance")!.click();
+
+    const toggle = document.querySelector<HTMLInputElement>('input[name="homeAsciiEnabled"]')!;
+    expect(toggle.checked).toBe(true);
+    toggle.checked = false;
+    toggle.dispatchEvent(new Event("change"));
+    expect(welcomeView.classList.contains("has-ascii-bg")).toBe(false);
+
+    document.querySelector<HTMLFormElement>(".settings-form")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await vi.waitFor(() => expect(document.querySelector(".settings-modal")).toBeNull());
+    expect(window.localStorage.getItem("glowink.homeAscii")).toBe("off");
+    expect(welcomeView.querySelector(".home-ascii-canvas")).toBeNull();
+
+    // Reopening Settings in the same session returns to the last tab (Appearance) without writing tab state to localStorage
+    root.querySelector<HTMLButtonElement>('button[aria-label="Settings"]')!.click();
+    await vi.waitFor(() => expect(document.querySelector(".settings-modal")).not.toBeNull());
+    expect(document.querySelector<HTMLButtonElement>(".settings-tab.is-active")?.textContent).toBe("Appearance");
+    document.querySelector<HTMLButtonElement>(".settings-close-btn")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".settings-modal")).toBeNull());
+  });
 });
 
 describe("isReleaseVersion", () => {

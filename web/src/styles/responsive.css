@@ -166,6 +166,14 @@
     padding: 16px 12px calc(32px + env(safe-area-inset-bottom));
   }
 
+  .welcome-view {
+    padding: 0;
+  }
+
+  .welcome-scroll {
+    padding: 16px 12px calc(32px + env(safe-area-inset-bottom));
+  }
+
   .excalidraw-panel,
   .welcome-box {
     padding: 18px 16px;
