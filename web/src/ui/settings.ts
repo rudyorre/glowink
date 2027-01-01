@@ -41,6 +41,12 @@ import {
   type ThemeMode,
 } from "../themes";
 import type { DailyNoteConfig, VaultFontConfig } from "../types";
+import {
+  DEFAULT_HOME_ASCII,
+  HOME_ASCII_STYLES,
+  type ActiveHomeAsciiStyleId,
+  type HomeAsciiStyleId,
+} from "./homeAscii";
 import { bindVisualViewport } from "./modal";
 
 export type SettingsTabId = "general" | "appearance" | "editor" | "shortcuts";
@@ -52,6 +58,7 @@ export interface SettingsSavePayload {
   template: string;
   themeMode: ThemeMode;
   colorTheme: ColorThemeId;
+  homeAscii: HomeAsciiStyleId;
   fonts: FontSettings;
   vimMode: boolean;
   showLineNumber: boolean;
@@ -63,6 +70,7 @@ export interface SettingsDialogOptions {
   activeVault: string;
   themeMode?: ThemeMode;
   colorTheme?: ColorThemeId;
+  homeAscii?: HomeAsciiStyleId;
   fonts?: FontSettings;
   vaultFonts?: VaultFontConfig[];
   vimMode: boolean;
@@ -71,6 +79,7 @@ export interface SettingsDialogOptions {
   hotkeys?: ResolvedHotkeys;
   initialTab?: SettingsTabId;
   onPreviewTheme?: (mode: ThemeMode, colorTheme: ColorThemeId) => void;
+  onPreviewHomeAscii?: (style: HomeAsciiStyleId) => void;
   onPreviewFonts?: (fonts: FontSettings) => void;
   onSave: (payload: SettingsSavePayload) => Promise<void>;
 }
@@ -810,6 +819,98 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     renderAppearanceState();
     themeGroup.append(themeHeading, themeHint, themeGrid);
 
+    // Homepage interactive ASCII art background (optional, live preview)
+    const initialHomeAscii: HomeAsciiStyleId = opts.homeAscii ?? DEFAULT_HOME_ASCII;
+    let draftHomeAscii: HomeAsciiStyleId = initialHomeAscii;
+    let lastActiveAsciiStyle: ActiveHomeAsciiStyleId =
+      initialHomeAscii !== "off"
+        ? initialHomeAscii
+        : DEFAULT_HOME_ASCII !== "off"
+          ? DEFAULT_HOME_ASCII
+          : "drip";
+
+    const homeBgGroup = document.createElement("div");
+    homeBgGroup.className = "settings-group";
+
+    const homeBgHeading = document.createElement("div");
+    homeBgHeading.className = "settings-section-title";
+    homeBgHeading.textContent = "Homepage background";
+
+    const homeAsciiToggle = createToggleRow(
+      "homeAsciiEnabled",
+      "ASCII art background",
+      "Interactive muted ASCII art behind the home dashboard. Previews live; Cancel reverts.",
+      initialHomeAscii !== "off",
+    );
+
+    const asciiStyleGrid = document.createElement("div");
+    asciiStyleGrid.className = "ascii-style-grid";
+    asciiStyleGrid.setAttribute("role", "radiogroup");
+    asciiStyleGrid.setAttribute("aria-label", "Homepage ASCII art style");
+
+    const asciiStyleCards = new Map<ActiveHomeAsciiStyleId, HTMLButtonElement>();
+
+    const renderHomeAsciiState = () => {
+      const enabled = draftHomeAscii !== "off";
+      homeAsciiToggle.input.checked = enabled;
+      asciiStyleGrid.classList.toggle("is-disabled", !enabled);
+      for (const preset of HOME_ASCII_STYLES) {
+        const card = asciiStyleCards.get(preset.id);
+        if (!card) continue;
+        const active = enabled && draftHomeAscii === preset.id;
+        card.classList.toggle("is-active", active);
+        card.setAttribute("aria-checked", String(active));
+      }
+    };
+
+    const previewDraftHomeAscii = () => {
+      renderHomeAsciiState();
+      opts.onPreviewHomeAscii?.(draftHomeAscii);
+      syncSaveButton();
+    };
+
+    homeAsciiToggle.input.addEventListener("change", () => {
+      draftHomeAscii = homeAsciiToggle.input.checked ? lastActiveAsciiStyle : "off";
+      previewDraftHomeAscii();
+    });
+
+    for (const preset of HOME_ASCII_STYLES) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "ascii-style-card";
+      card.setAttribute("role", "radio");
+      card.dataset.homeAsciiStyle = preset.id;
+
+      const glyphEl = document.createElement("span");
+      glyphEl.className = "ascii-style-glyph";
+      glyphEl.setAttribute("aria-hidden", "true");
+      glyphEl.textContent = preset.glyph;
+
+      const meta = document.createElement("div");
+      meta.className = "ascii-style-meta";
+      const nameEl = document.createElement("span");
+      nameEl.className = "ascii-style-name";
+      nameEl.textContent = preset.name;
+      const descEl = document.createElement("span");
+      descEl.className = "ascii-style-desc";
+      descEl.textContent = preset.description;
+      meta.append(nameEl, descEl);
+
+      card.append(glyphEl, meta);
+      card.addEventListener("click", () => {
+        lastActiveAsciiStyle = preset.id;
+        if (draftHomeAscii === preset.id) return;
+        draftHomeAscii = preset.id;
+        previewDraftHomeAscii();
+      });
+
+      asciiStyleCards.set(preset.id, card);
+      asciiStyleGrid.appendChild(card);
+    }
+
+    renderHomeAsciiState();
+    homeBgGroup.append(homeBgHeading, homeAsciiToggle.row, asciiStyleGrid);
+
     // Font settings (Obsidian appearance.json parity)
     const getFontsForVault = (vaultName: string): FontSettings => {
       const matched = opts.vaultFonts?.find((f) => f.vault === vaultName);
@@ -1059,7 +1160,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       sizeWrap,
       fontPreview,
     );
-    appearancePanel.append(modeGroup, themeGroup, fontGroup);
+    appearancePanel.append(modeGroup, themeGroup, homeBgGroup, fontGroup);
     tabPanels.set("appearance", appearancePanel);
 
     // --- Tab 2: Editor ---
@@ -1263,6 +1364,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       }
 
       if (draftThemeMode !== initialThemeMode || draftColorTheme !== initialColorTheme) return true;
+      if (draftHomeAscii !== initialHomeAscii) return true;
       if (!fontsEqual(draftFonts, getFontsForVault(vaultSelect.value))) return true;
       if (!opts.hideVimOption && vimToggle.input.checked !== opts.vimMode) return true;
       if (lineNumToggle.input.checked !== opts.showLineNumber) return true;
@@ -1318,6 +1420,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       clearPreviewWebFonts();
       if (!saved) {
         opts.onPreviewTheme?.(initialThemeMode, initialColorTheme);
+        opts.onPreviewHomeAscii?.(initialHomeAscii);
         opts.onPreviewFonts?.(initialFonts);
       }
       unbindViewport();
@@ -1396,6 +1499,7 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
           template: templateInput.value.trim(),
           themeMode: draftThemeMode,
           colorTheme: draftColorTheme,
+          homeAscii: draftHomeAscii,
           fonts: normalizeFontSettings(draftFonts),
           vimMode: opts.hideVimOption ? opts.vimMode : vimToggle.input.checked,
           showLineNumber: lineNumToggle.input.checked,

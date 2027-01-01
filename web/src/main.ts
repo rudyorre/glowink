@@ -65,6 +65,13 @@ import type {
 import { renderAuthView } from "./ui/auth";
 import { GraphView } from "./ui/graph";
 import { renderHomeView, releaseHref } from "./ui/home";
+import {
+  DEFAULT_HOME_ASCII,
+  HomeAsciiBackground,
+  STORAGE_HOME_ASCII,
+  resolveHomeAsciiStyle,
+  type HomeAsciiStyleId,
+} from "./ui/homeAscii";
 import { InfoDrawer } from "./ui/info";
 
 export { releaseHref };
@@ -203,6 +210,7 @@ export class VaultApp {
 
   private theme: ThemeMode = "light";
   private colorTheme: ColorThemeId = DEFAULT_COLOR_THEME;
+  private homeAsciiStyle: HomeAsciiStyleId = DEFAULT_HOME_ASCII;
   private fonts: FontSettings = { ...DEFAULT_FONT_SETTINGS };
   private vimMode = true;
   private showLineNumber = true;
@@ -236,6 +244,7 @@ export class VaultApp {
   private excalidrawCardEl!: HTMLElement;
   private assetViewEl!: HTMLElement;
   private welcomeViewEl!: HTMLElement;
+  private welcomeScrollEl!: HTMLElement;
   private graphViewEl!: HTMLElement;
   private dailyBtn!: HTMLButtonElement;
   private graphBtn!: HTMLButtonElement;
@@ -250,6 +259,7 @@ export class VaultApp {
   private isMac = detectMacPlatform();
   private sidebar!: Sidebar;
   private infoDrawer!: InfoDrawer;
+  private homeAscii!: HomeAsciiBackground;
   private graphView!: GraphView;
   private editor!: NoteEditor;
   private preview!: PreviewPane;
@@ -354,6 +364,9 @@ export class VaultApp {
     if (this.graphView) {
       this.graphView.destroy();
     }
+    if (this.homeAscii) {
+      this.homeAscii.destroy();
+    }
   }
 
   private async mountApp(): Promise<void> {
@@ -379,6 +392,7 @@ export class VaultApp {
           ? "dark"
           : "light";
     this.colorTheme = resolveColorTheme(window.localStorage.getItem(STORAGE_COLOR_THEME));
+    this.homeAsciiStyle = resolveHomeAsciiStyle(window.localStorage.getItem(STORAGE_HOME_ASCII));
     this.applyTheme(this.theme, this.colorTheme);
     this.applyFonts(this.getActiveFontSettings());
 
@@ -674,6 +688,10 @@ export class VaultApp {
     // Welcome / Empty state
     this.welcomeViewEl = document.createElement("div");
     this.welcomeViewEl.className = "surface-card welcome-view is-hidden";
+    this.welcomeScrollEl = document.createElement("div");
+    this.welcomeScrollEl.className = "welcome-scroll";
+    this.welcomeViewEl.appendChild(this.welcomeScrollEl);
+    this.homeAscii = new HomeAsciiBackground(this.welcomeViewEl, this.homeAsciiStyle);
 
     // Global Graph View surface
     this.graphViewEl = document.createElement("div");
@@ -757,6 +775,7 @@ export class VaultApp {
     this.colorTheme = colorTheme;
     applyThemeAttributes(theme, colorTheme);
     this.graphView?.refreshTheme();
+    this.homeAscii?.refreshTheme();
   }
 
   private getActiveFontSettings(vaultName: string = this.activeVault): FontSettings {
@@ -767,6 +786,7 @@ export class VaultApp {
     this.fonts = fonts;
     applyFontSettings(fonts);
     this.graphView?.refreshTheme();
+    this.homeAscii?.refreshTheme();
   }
 
   private async adjustFontSize(targetSize: number): Promise<void> {
@@ -875,9 +895,11 @@ export class VaultApp {
     this.excalidrawBannerEl.classList.toggle("is-hidden", !isExcRaw);
     this.assetViewEl.classList.toggle("is-hidden", !isAsset);
     this.graphViewEl.classList.toggle("is-hidden", !isGraph);
-    this.welcomeViewEl.classList.toggle("is-hidden", isNote || isAsset || isGraph);
+    const isHome = !isNote && !isAsset && !isGraph;
+    this.welcomeViewEl.classList.toggle("is-hidden", !isHome);
     this.graphBtn?.classList.toggle("is-active", isGraph);
     this.graphView?.setActive(isGraph);
+    this.homeAscii?.setActive(isHome);
     this.statusPillEl.classList.toggle(
       "is-hidden",
       !isNote || isExcSafe || !this.saveStatus.isVisible(),
@@ -1339,7 +1361,7 @@ export class VaultApp {
       // Ignore storage errors
     }
 
-    renderHomeView(this.welcomeViewEl, {
+    renderHomeView(this.welcomeScrollEl, {
       vaultName: this.config.vaultName || "vault",
       version: this.config.version || "dev",
       repoUrl: this.config.repoUrl || "https://github.com/rudyorre/glowink",
@@ -1367,6 +1389,7 @@ export class VaultApp {
       ],
     });
     this.syncSurfaceVisibility();
+    this.homeAscii?.refreshLayout();
   }
 
   private renderTitle(path: string, renameable = true): void {
@@ -2217,6 +2240,7 @@ export class VaultApp {
         activeVault: this.activeVault,
         themeMode: this.theme,
         colorTheme: this.colorTheme,
+        homeAscii: this.homeAsciiStyle,
         fonts: this.fonts,
         vaultFonts: this.config.fonts,
         vimMode: this.vimMode,
@@ -2227,10 +2251,15 @@ export class VaultApp {
         onPreviewTheme: (mode, color) => {
           applyThemeAttributes(mode, color);
           this.graphView?.refreshTheme();
+          this.homeAscii?.refreshTheme();
+        },
+        onPreviewHomeAscii: (style) => {
+          this.homeAscii?.setStyle(style);
         },
         onPreviewFonts: (fonts) => {
           applyFontSettings(fonts);
           this.graphView?.refreshTheme();
+          this.homeAscii?.refreshTheme();
         },
         onSave: async (payload) => {
           const prevVault = this.activeVault;
@@ -2300,6 +2329,17 @@ export class VaultApp {
             this.syncToolbarControls();
           }
 
+          const homeAsciiChanged = payload.homeAscii !== this.homeAsciiStyle;
+          if (homeAsciiChanged) {
+            this.homeAsciiStyle = payload.homeAscii;
+            this.homeAscii?.setStyle(this.homeAsciiStyle);
+            try {
+              window.localStorage.setItem(STORAGE_HOME_ASCII, this.homeAsciiStyle);
+            } catch {
+              // Ignore storage errors
+            }
+          }
+
           const vimChanged = payload.vimMode !== this.vimMode;
           if (vimChanged) {
             this.vimMode = payload.vimMode;
@@ -2330,7 +2370,7 @@ export class VaultApp {
           }
           this.applyVaultScope();
 
-          if (dailyChanged || fontsChanged || themeChanged || vimChanged || lineNumChanged || shortcutsChanged) {
+          if (dailyChanged || fontsChanged || themeChanged || homeAsciiChanged || vimChanged || lineNumChanged || shortcutsChanged) {
             showToast("Settings saved", "success");
           } else if (prevVault !== this.activeVault) {
             const label = this.getActiveVaultConfig().label;
@@ -2413,6 +2453,13 @@ export class VaultApp {
         subtitle: "Pick a color theme & light/dark mode",
         keywords: "theme color appearance dark light nord catppuccin obsidian solarized forest glowink",
         icon: this.theme === "dark" ? icons.sun : icons.moon,
+        onSelect: () => void this.openSettings("appearance"),
+      },
+      {
+        title: "Homepage ASCII Background",
+        subtitle: "Toggle or switch interactive ASCII art on the home screen",
+        keywords: "ascii art background home drip curtain glow squids pool fun appearance",
+        icon: brandLogoSvg(15),
         onSelect: () => void this.openSettings("appearance"),
       },
       {
