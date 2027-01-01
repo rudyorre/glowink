@@ -115,8 +115,8 @@
 
 .graph-controls {
   position: absolute;
-  right: 14px;
-  bottom: 14px;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(14px, env(safe-area-inset-bottom));
   display: flex;
   gap: 5px;
   padding: 4px;

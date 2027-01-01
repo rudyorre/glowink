@@ -100,4 +100,19 @@ export function applyThemeAttributes(
 ): void {
   el.dataset.theme = mode;
   el.dataset.colorTheme = colorTheme;
+
+  // Keep iOS/Safari status bar and browser chrome matched to the active theme canvas.
+  const doc = el.ownerDocument;
+  if (doc && el === doc.documentElement) {
+    const preset = COLOR_THEMES.find((t) => t.id === colorTheme) ?? COLOR_THEMES[0];
+    let meta = doc.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (!meta && doc.head) {
+      meta = doc.createElement("meta");
+      meta.name = "theme-color";
+      doc.head.appendChild(meta);
+    }
+    if (meta) {
+      meta.content = preset.preview[mode].bg;
+    }
+  }
 }

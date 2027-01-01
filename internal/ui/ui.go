@@ -17,6 +17,10 @@ func Handler() http.Handler {
 	if err != nil {
 		panic("ui: failed to open embedded dist: " + err.Error())
 	}
+	return newHandler(sub)
+}
+
+func newHandler(sub fs.FS) http.Handler {
 	fileServer := http.FileServerFS(sub)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,8 +45,16 @@ func Handler() http.Handler {
 		if err == nil && !info.IsDir() {
 			if strings.HasPrefix(clean, "assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			} else if clean == "index.html" || clean == "favicon.svg" {
-				w.Header().Set("Cache-Control", "no-cache")
+			} else {
+				switch clean {
+				case "index.html", "favicon.svg", "manifest.webmanifest",
+					"apple-touch-icon.png", "icon-192.png", "icon-512.png":
+					w.Header().Set("Cache-Control", "no-cache")
+				}
+			}
+			if clean == "manifest.webmanifest" {
+				// Avoid relying on host /etc/mime.types under X-Content-Type-Options: nosniff.
+				w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
 			}
 			fileServer.ServeHTTP(w, r)
 			return
