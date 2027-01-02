@@ -21,7 +21,6 @@ function makeCallbacks(overrides: Partial<SidebarCallbacks> = {}): SidebarCallba
     onDelete: vi.fn(),
     onDeleteMany: vi.fn(),
     onRefresh: vi.fn(),
-    onToggleTheme: vi.fn(),
     onGitPull: vi.fn().mockResolvedValue(undefined),
     onGitSync: vi.fn().mockResolvedValue(undefined),
     onLogout: vi.fn().mockResolvedValue(undefined),
@@ -416,5 +415,117 @@ describe("Sidebar drag-and-drop & multi-select", () => {
 
     pill!.click();
     expect(onOpenGitChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders a clean clickable account menu with human-readable session info", () => {
+    const onOpenSettings = vi.fn();
+    const onLogout = vi.fn().mockResolvedValue(undefined);
+    const sidebar = new Sidebar(
+      root,
+      makeCallbacks({ onOpenSettings, onLogout }),
+    );
+
+    sidebar.setAuthStatus({
+      authenticated: true,
+      authRequired: true,
+      user: { email: "rudyorre@gmail.com", method: "cloudflare" },
+      methods: { google: false, cloudflare: true, pin: false },
+    });
+
+    const trigger = root.querySelector<HTMLButtonElement>(".account-trigger")!;
+    const menu = root.querySelector<HTMLElement>(".account-menu")!;
+    expect(trigger).not.toBeNull();
+    expect(trigger.querySelector(".account-avatar")?.textContent).toBe("R");
+    expect(trigger.querySelector(".account-label")?.textContent).toBe("rudyorre@gmail.com");
+    // Sidebar button itself should not display raw "cloudflare" jargon
+    expect(trigger.textContent?.toLowerCase()).not.toContain("cloudflare");
+    expect(menu.classList.contains("is-hidden")).toBe(true);
+
+    // Open menu
+    trigger.click();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(menu.classList.contains("is-hidden")).toBe(false);
+    expect(menu.querySelector(".account-menu-status")?.textContent).toBe(
+      "Protected by Cloudflare Access",
+    );
+
+    // Settings item closes menu and invokes callback
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>(".account-menu-item"));
+    expect(items.map((el) => el.textContent)).toEqual(["Settings", "Sign out"]);
+    items[0].click();
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(menu.classList.contains("is-hidden")).toBe(true);
+
+    // Reopen and dismiss with Escape
+    trigger.click();
+    expect(menu.classList.contains("is-hidden")).toBe(false);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(menu.classList.contains("is-hidden")).toBe(true);
+
+    // Reopen and click Sign out
+    trigger.click();
+    items[1].click();
+    expect(onLogout).toHaveBeenCalledTimes(1);
+    expect(menu.classList.contains("is-hidden")).toBe(true);
+
+    // Local no-auth mode omits Sign out and keeps quiet status copy
+    sidebar.setAuthStatus({
+      authenticated: true,
+      authRequired: false,
+      user: null,
+      methods: { google: false, cloudflare: false, pin: false },
+    });
+    const localTrigger = root.querySelector<HTMLButtonElement>(".account-trigger")!;
+    const localMenu = root.querySelector<HTMLElement>(".account-menu")!;
+    expect(localTrigger.querySelector(".account-label")?.textContent).toBe("Local session");
+    localTrigger.click();
+    expect(localMenu.querySelector(".account-menu-status")?.textContent).toBe(
+      "Local session · Auth off",
+    );
+    expect(localMenu.textContent).not.toContain("Sign out");
+  });
+
+  it("renders HTTPS profile picture with no-referrer and falls back to first letter on error", () => {
+    const sidebar = new Sidebar(root, makeCallbacks());
+
+    sidebar.setAuthStatus({
+      authenticated: true,
+      authRequired: true,
+      user: {
+        email: "rudyorre@gmail.com",
+        name: "Rudy Orre",
+        avatarUrl: "https://lh3.googleusercontent.com/a/photo-123",
+        method: "google",
+      },
+      methods: { google: true, cloudflare: false, pin: false },
+    });
+
+    const avatar = root.querySelector<HTMLElement>(".account-avatar")!;
+    const img = avatar.querySelector<HTMLImageElement>(".account-avatar-img")!;
+    expect(avatar.classList.contains("has-image")).toBe(true);
+    expect(img).not.toBeNull();
+    expect(img.src).toBe("https://lh3.googleusercontent.com/a/photo-123");
+    expect(img.referrerPolicy).toBe("no-referrer");
+
+    // Broken image falls back cleanly to first-letter monogram
+    img.dispatchEvent(new Event("error"));
+    expect(avatar.classList.contains("has-image")).toBe(false);
+    expect(avatar.querySelector("img")).toBeNull();
+    expect(avatar.textContent).toBe("R");
+
+    // Non-HTTPS URLs are ignored in favor of the monogram fallback
+    sidebar.setAuthStatus({
+      authenticated: true,
+      authRequired: true,
+      user: {
+        email: "rudyorre@gmail.com",
+        avatarUrl: "javascript:alert(1)",
+        method: "cloudflare",
+      },
+      methods: { google: false, cloudflare: true, pin: false },
+    });
+    const safeAvatar = root.querySelector<HTMLElement>(".account-avatar")!;
+    expect(safeAvatar.querySelector("img")).toBeNull();
+    expect(safeAvatar.textContent).toBe("R");
   });
 });

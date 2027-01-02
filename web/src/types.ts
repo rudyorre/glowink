@@ -8,6 +8,7 @@ export interface AuthTokenScope {
 export interface AuthUser {
   email: string;
   name?: string;
+  avatarUrl?: string;
   method: "google" | "cloudflare" | "pin" | "token" | "none";
   scope?: AuthTokenScope;
 }

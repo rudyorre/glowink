@@ -751,6 +751,58 @@ describe("Modal focus restoration", () => {
       autoSyncIntervalMinutes: 1440,
     });
   });
+
+  it("hydrates Cloudflare Access avatarUrl and name from /cdn-cgi/access/get-identity", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          email: "rudyorre@gmail.com",
+          name: "Rudy Orre",
+          oidc_fields: {
+            picture: "https://lh3.googleusercontent.com/a/cf-pfp",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.spyOn(api, "getAuthStatus").mockResolvedValue({
+      authenticated: true,
+      authRequired: true,
+      user: { email: "rudyorre@gmail.com", method: "cloudflare" },
+      methods: { google: false, cloudflare: true, pin: false },
+    });
+    vi.spyOn(api, "getConfig").mockResolvedValue({
+      vaultName: "vault",
+      vimMode: false,
+      showLineNumber: true,
+      alwaysUpdateLinks: true,
+      accentColor: "#de38ff",
+      theme: "light",
+      gitEnabled: false,
+      version: "v0.5.1",
+      repoUrl: "https://github.com/rudyorre/glowink",
+      dailyNotes: [],
+    });
+    vi.spyOn(api, "getChangelog").mockResolvedValue({ repoUrl: "", releases: [] });
+    vi.spyOn(api, "getTree").mockResolvedValue({ root: [], noteCount: 0, indexedAt: "2027-01-01T00:00:00Z" });
+    vi.spyOn(api, "listFiles").mockResolvedValue({ files: [] });
+
+    window.history.replaceState({}, "", "/");
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new VaultApp(root);
+    await app.start();
+
+    await vi.waitFor(() => {
+      const img = root.querySelector<HTMLImageElement>(".account-avatar-img");
+      expect(img).not.toBeNull();
+      expect(img!.src).toBe("https://lh3.googleusercontent.com/a/cf-pfp");
+    });
+    expect(root.querySelector(".account-label")?.textContent).toBe("Rudy Orre");
+    expect(fetchMock).toHaveBeenCalledWith("/cdn-cgi/access/get-identity", {
+      credentials: "same-origin",
+    });
+  });
 });
 
 describe("isReleaseVersion", () => {

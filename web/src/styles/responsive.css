@@ -118,10 +118,6 @@
     display: none;
   }
 
-  .mobile-theme-btn {
-    display: inline-flex;
-  }
-
   .status-pill {
     padding: 2px 7px;
     font-size: 11px;
@@ -228,6 +224,11 @@
   .qs-item {
     min-height: 44px;
     padding: 9px 10px;
+  }
+
+  .account-trigger,
+  .account-menu-item {
+    min-height: 40px;
   }
 
   .qs-footer {

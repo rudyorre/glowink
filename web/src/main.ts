@@ -424,6 +424,7 @@ export class VaultApp {
     this.sidebar.setVersion(this.config.version || "dev", this.config.repoUrl);
     if (this.authStatus) {
       this.sidebar.setAuthStatus(this.authStatus);
+      void this.hydrateCloudflareIdentity();
     }
 
     await Promise.all([this.refreshVaultData(), this.refreshGitStatus()]);
@@ -484,7 +485,7 @@ export class VaultApp {
       onDelete: (path, isDir) => void this.promptDelete(path, isDir),
       onDeleteMany: (items) => void this.promptDeleteMany(items),
       onRefresh: () => void this.refreshAll(),
-      onToggleTheme: () => this.toggleTheme(),
+      onOpenSettings: () => void this.openSettings(),
       onGitPull: () => this.handleGitPull(),
       onGitSync: () => this.handleGitSync(),
       onOpenGitChanges: () => void this.openGitChanges(),
@@ -834,7 +835,6 @@ export class VaultApp {
   private syncToolbarControls(): void {
     this.themeBtn.innerHTML = this.theme === "dark" ? icons.sun : icons.moon;
     this.themeBtn.title = this.theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
-    this.sidebar.setTheme(this.theme);
 
     this.syncHotkeyLabels();
     this.infoBtn.classList.toggle("is-active", this.infoOpen);
@@ -2176,14 +2176,84 @@ export class VaultApp {
     }
   }
 
+  private async hydrateCloudflareIdentity(): Promise<void> {
+    const user = this.authStatus?.user;
+    if (!this.authStatus?.authenticated || !user || user.method !== "cloudflare") {
+      return;
+    }
+    if (user.avatarUrl && user.name) {
+      return;
+    }
+    try {
+      const res = await fetch("/cdn-cgi/access/get-identity", { credentials: "same-origin" });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        name?: unknown;
+        picture?: unknown;
+        avatar_url?: unknown;
+        oidc_fields?: {
+          name?: unknown;
+          picture?: unknown;
+          avatar_url?: unknown;
+        };
+      };
+      if (!data || typeof data !== "object") return;
+
+      const pickString = (...vals: unknown[]): string => {
+        for (const v of vals) {
+          if (typeof v === "string" && v.trim()) return v.trim();
+        }
+        return "";
+      };
+
+      const rawPic = pickString(
+        data.oidc_fields?.picture,
+        data.picture,
+        data.oidc_fields?.avatar_url,
+        data.avatar_url,
+      );
+      let nextAvatar = "";
+      if (rawPic) {
+        try {
+          const parsed = new URL(rawPic);
+          if (parsed.protocol === "https:") nextAvatar = parsed.toString();
+        } catch {
+          // Ignore malformed avatar URL
+        }
+      }
+      const nextName = pickString(data.name, data.oidc_fields?.name);
+
+      if (this.authStatus?.user !== user) return;
+      let changed = false;
+      if (!user.avatarUrl && nextAvatar) {
+        user.avatarUrl = nextAvatar;
+        changed = true;
+      }
+      if (!user.name && nextName) {
+        user.name = nextName;
+        changed = true;
+      }
+      if (changed) {
+        this.sidebar.setAuthStatus(this.authStatus);
+      }
+    } catch {
+      // Best-effort only: Cloudflare Access may not expose OIDC picture claims
+    }
+  }
+
   private async handleLogout(): Promise<void> {
     if (this.currentNote && this.saveState === "unsaved") {
       await this.saveCurrentNote();
     }
+    const isCloudflare = this.authStatus?.user?.method === "cloudflare";
     try {
       await api.logout();
     } catch {
       // Proceed to login view regardless
+    }
+    if (isCloudflare) {
+      window.location.assign("/cdn-cgi/access/logout");
+      return;
     }
     this.teardown();
     await this.start("Signed out.");

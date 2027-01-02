@@ -31,6 +31,17 @@ function parentDir(path: string): string {
   return idx > 0 ? path.slice(0, idx) : "";
 }
 
+function safeHttpsUrl(raw?: string): string {
+  const trimmed = raw?.trim() || "";
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" ? parsed.toString() : "";
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Computes the destination vault path when moving `fromPath` into `targetDir`.
  * Returns null if the move is a no-op (already in `targetDir`) or invalid (moving a folder into itself/descendant).
@@ -111,7 +122,7 @@ export interface SidebarCallbacks {
   onDelete: (path: string, isDir: boolean) => void;
   onDeleteMany: (items: TreeSelectionItem[]) => void;
   onRefresh: () => void;
-  onToggleTheme: () => void;
+  onOpenSettings?: () => void;
   onGitPull: () => Promise<void>;
   onGitSync: () => Promise<void>;
   onOpenGitChanges?: () => void;
@@ -156,8 +167,10 @@ export class Sidebar {
   private gitFooterEl: HTMLElement;
   private accountFooterEl: HTMLElement;
   private versionLinkEl: HTMLAnchorElement;
-  private mobileThemeBtn: HTMLButtonElement | null = null;
-  private currentTheme: "light" | "dark" = "light";
+  private accountTriggerEl: HTMLButtonElement | null = null;
+  private accountMenuEl: HTMLElement | null = null;
+  private accountMenuOpen = false;
+  private accountMenuCleanup: (() => void) | null = null;
 
   constructor(
     private root: HTMLElement,
@@ -554,58 +567,216 @@ export class Sidebar {
     );
   }
 
-  setTheme(theme: "light" | "dark"): void {
-    this.currentTheme = theme;
-    if (this.mobileThemeBtn) {
-      this.mobileThemeBtn.innerHTML = theme === "dark" ? icons.sun : icons.moon;
-      this.mobileThemeBtn.title =
-        theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
+  private closeAccountMenu(restoreFocus = false): void {
+    if (this.accountMenuCleanup) {
+      this.accountMenuCleanup();
+      this.accountMenuCleanup = null;
+    }
+    this.accountMenuOpen = false;
+    this.accountMenuEl?.classList.add("is-hidden");
+    this.accountTriggerEl?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) {
+      this.accountTriggerEl?.focus();
     }
   }
 
-  setAuthStatus(auth: AuthStatus): void {
-    this.accountFooterEl.innerHTML = "";
-    const meta = document.createElement("div");
-    meta.className = "account-meta";
-
-    const actions = document.createElement("div");
-    actions.className = "account-actions";
-
-    this.mobileThemeBtn = document.createElement("button");
-    this.mobileThemeBtn.type = "button";
-    this.mobileThemeBtn.className = "icon-btn mobile-theme-btn";
-    this.mobileThemeBtn.setAttribute("aria-label", "Toggle theme");
-    this.mobileThemeBtn.addEventListener("click", () => this.cb.onToggleTheme());
-    this.setTheme(this.currentTheme);
-    actions.appendChild(this.mobileThemeBtn);
-
-    if (!auth.authRequired) {
-      meta.innerHTML = '<span class="account-email">Local session</span><span class="account-method">no auth</span>';
-      this.accountFooterEl.append(meta, actions);
+  private toggleAccountMenu(): void {
+    if (this.accountMenuOpen) {
+      this.closeAccountMenu();
       return;
     }
+    if (!this.accountMenuEl || !this.accountTriggerEl) return;
+    this.accountMenuOpen = true;
+    this.accountMenuEl.classList.remove("is-hidden");
+    this.accountTriggerEl.setAttribute("aria-expanded", "true");
 
-    const emailEl = document.createElement("span");
-    emailEl.className = "account-email";
-    emailEl.textContent = auth.user?.email || "Authenticated";
-    emailEl.title = auth.user?.email || "";
+    const onPointerDown = (e: Event) => {
+      if (!this.accountFooterEl.isConnected) {
+        this.closeAccountMenu();
+        return;
+      }
+      const target = e.target as Node | null;
+      if (target && !this.accountFooterEl.contains(target)) {
+        this.closeAccountMenu();
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeAccountMenu(true);
+      }
+    };
 
-    const methodEl = document.createElement("span");
-    methodEl.className = "account-method";
-    methodEl.textContent = auth.user?.method || "session";
+    document.addEventListener("mousedown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    this.accountMenuCleanup = () => {
+      document.removeEventListener("mousedown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }
 
-    meta.append(emailEl, methodEl);
+  setAuthStatus(auth: AuthStatus): void {
+    this.closeAccountMenu();
+    this.accountFooterEl.innerHTML = "";
+    this.accountTriggerEl = null;
+    this.accountMenuEl = null;
 
-    const logoutBtn = document.createElement("button");
-    logoutBtn.type = "button";
-    logoutBtn.className = "icon-btn";
-    logoutBtn.title = "Sign out";
-    logoutBtn.setAttribute("aria-label", "Sign out");
-    logoutBtn.innerHTML = icons.logout;
-    logoutBtn.addEventListener("click", () => void this.cb.onLogout());
+    const isLocal = !auth.authRequired;
+    const userName = auth.user?.name?.trim() || "";
+    const userEmail = auth.user?.email?.trim() || "";
+    const primaryLabel = isLocal ? "Local session" : userName || userEmail || "Account";
+    const initialSource = userName || userEmail;
+    const initialMatch = !isLocal ? initialSource.match(/[A-Za-z0-9]/) : null;
 
-    actions.appendChild(logoutBtn);
-    this.accountFooterEl.append(meta, actions);
+    let statusLabel = "Local session · Auth off";
+    if (!isLocal) {
+      switch (auth.user?.method) {
+        case "cloudflare":
+          statusLabel = "Protected by Cloudflare Access";
+          break;
+        case "google":
+          statusLabel = "Signed in with Google";
+          break;
+        case "pin":
+          statusLabel = "Unlocked with passcode";
+          break;
+        case "token":
+          statusLabel = "API token session";
+          break;
+        default:
+          statusLabel = "Signed in";
+          break;
+      }
+    }
+
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "account-trigger";
+    trigger.setAttribute("aria-haspopup", "menu");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.setAttribute("aria-label", `Account menu (${primaryLabel})`);
+    trigger.title = userEmail || primaryLabel;
+
+    const avatar = document.createElement("span");
+    avatar.className = `account-avatar${isLocal ? " is-local" : ""}`;
+    avatar.setAttribute("aria-hidden", "true");
+    const renderFallbackAvatar = () => {
+      avatar.classList.remove("has-image");
+      avatar.innerHTML = "";
+      if (initialMatch) {
+        avatar.textContent = initialMatch[0].toUpperCase();
+      } else {
+        avatar.innerHTML = icons.user;
+      }
+    };
+
+    const avatarUrl = !isLocal ? safeHttpsUrl(auth.user?.avatarUrl) : "";
+    if (avatarUrl) {
+      avatar.classList.add("has-image");
+      const img = document.createElement("img");
+      img.className = "account-avatar-img";
+      img.src = avatarUrl;
+      img.alt = "";
+      img.referrerPolicy = "no-referrer";
+      img.addEventListener("error", renderFallbackAvatar, { once: true });
+      avatar.appendChild(img);
+    } else {
+      renderFallbackAvatar();
+    }
+
+    const labelEl = document.createElement("span");
+    labelEl.className = "account-label";
+    labelEl.textContent = primaryLabel;
+
+    const chevronEl = document.createElement("span");
+    chevronEl.className = "account-chevron";
+    chevronEl.setAttribute("aria-hidden", "true");
+    chevronEl.innerHTML = icons.chevronsUpDown;
+
+    trigger.append(avatar, labelEl, chevronEl);
+    trigger.addEventListener("click", () => this.toggleAccountMenu());
+
+    const menu = document.createElement("div");
+    menu.className = "account-menu is-hidden";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "Account");
+
+    const header = document.createElement("div");
+    header.className = "account-menu-header";
+
+    const identityEl = document.createElement("div");
+    identityEl.className = "account-menu-identity";
+    identityEl.textContent = primaryLabel;
+    identityEl.title = primaryLabel;
+    header.appendChild(identityEl);
+
+    if (!isLocal && userName && userEmail && userName !== userEmail) {
+      const emailSub = document.createElement("div");
+      emailSub.className = "account-menu-email-sub";
+      emailSub.textContent = userEmail;
+      emailSub.title = userEmail;
+      header.appendChild(emailSub);
+    }
+
+    const statusEl = document.createElement("div");
+    statusEl.className = "account-menu-status";
+    const statusDot = document.createElement("span");
+    statusDot.className = `account-status-dot${!isLocal ? " is-active" : ""}`;
+    statusDot.setAttribute("aria-hidden", "true");
+    const statusText = document.createElement("span");
+    statusText.textContent = statusLabel;
+    statusEl.append(statusDot, statusText);
+    header.appendChild(statusEl);
+
+    menu.appendChild(header);
+
+    const hasSettings = Boolean(this.cb.onOpenSettings);
+    const hasLogout = !isLocal;
+
+    if (hasSettings || hasLogout) {
+      const sep1 = document.createElement("div");
+      sep1.className = "account-menu-sep";
+      sep1.setAttribute("role", "separator");
+      menu.appendChild(sep1);
+    }
+
+    if (hasSettings) {
+      const settingsItem = document.createElement("button");
+      settingsItem.type = "button";
+      settingsItem.className = "account-menu-item";
+      settingsItem.setAttribute("role", "menuitem");
+      settingsItem.innerHTML = `${icons.settings}<span>Settings</span>`;
+      settingsItem.addEventListener("click", () => {
+        this.closeAccountMenu();
+        this.cb.onOpenSettings?.();
+      });
+      menu.appendChild(settingsItem);
+    }
+
+    if (hasLogout) {
+      if (hasSettings) {
+        const sep2 = document.createElement("div");
+        sep2.className = "account-menu-sep";
+        sep2.setAttribute("role", "separator");
+        menu.appendChild(sep2);
+      }
+
+      const logoutItem = document.createElement("button");
+      logoutItem.type = "button";
+      logoutItem.className = "account-menu-item is-danger";
+      logoutItem.setAttribute("role", "menuitem");
+      logoutItem.innerHTML = `${icons.logout}<span>Sign out</span>`;
+      logoutItem.addEventListener("click", () => {
+        this.closeAccountMenu();
+        void this.cb.onLogout();
+      });
+      menu.appendChild(logoutItem);
+    }
+
+    this.accountTriggerEl = trigger;
+    this.accountMenuEl = menu;
+    this.accountFooterEl.append(menu, trigger);
   }
 
   private renderTree(): void {
