@@ -417,4 +417,78 @@ describe("Sidebar drag-and-drop & multi-select", () => {
     pill!.click();
     expect(onOpenGitChanges).toHaveBeenCalledTimes(1);
   });
+
+  it("renders a clean clickable account menu with human-readable session info", () => {
+    const onOpenSettings = vi.fn();
+    const onToggleTheme = vi.fn();
+    const onLogout = vi.fn().mockResolvedValue(undefined);
+    const sidebar = new Sidebar(
+      root,
+      makeCallbacks({ onOpenSettings, onToggleTheme, onLogout }),
+    );
+
+    sidebar.setAuthStatus({
+      authenticated: true,
+      authRequired: true,
+      user: { email: "rudyorre@gmail.com", method: "cloudflare" },
+      methods: { google: false, cloudflare: true, pin: false },
+    });
+
+    const trigger = root.querySelector<HTMLButtonElement>(".account-trigger")!;
+    const menu = root.querySelector<HTMLElement>(".account-menu")!;
+    expect(trigger).not.toBeNull();
+    expect(trigger.querySelector(".account-avatar")?.textContent).toBe("R");
+    expect(trigger.querySelector(".account-label")?.textContent).toBe("rudyorre@gmail.com");
+    // Sidebar button itself should not display raw "cloudflare" jargon
+    expect(trigger.textContent?.toLowerCase()).not.toContain("cloudflare");
+    expect(menu.classList.contains("is-hidden")).toBe(true);
+
+    // Open menu
+    trigger.click();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(menu.classList.contains("is-hidden")).toBe(false);
+    expect(menu.querySelector(".account-menu-status")?.textContent).toBe(
+      "Protected by Cloudflare Access",
+    );
+
+    // Theme item reflects current theme and updates dynamically
+    const themeItem = menu.querySelector<HTMLButtonElement>(".account-theme-item")!;
+    expect(themeItem.textContent).toBe("Dark mode");
+    sidebar.setTheme("dark");
+    expect(themeItem.textContent).toBe("Light mode");
+
+    // Settings item closes menu and invokes callback
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>(".account-menu-item"));
+    items.find((el) => el.textContent === "Settings")!.click();
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(menu.classList.contains("is-hidden")).toBe(true);
+
+    // Reopen and dismiss with Escape
+    trigger.click();
+    expect(menu.classList.contains("is-hidden")).toBe(false);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(menu.classList.contains("is-hidden")).toBe(true);
+
+    // Reopen and click Sign out
+    trigger.click();
+    items.find((el) => el.textContent === "Sign out")!.click();
+    expect(onLogout).toHaveBeenCalledTimes(1);
+    expect(menu.classList.contains("is-hidden")).toBe(true);
+
+    // Local no-auth mode omits Sign out and keeps quiet status copy
+    sidebar.setAuthStatus({
+      authenticated: true,
+      authRequired: false,
+      user: null,
+      methods: { google: false, cloudflare: false, pin: false },
+    });
+    const localTrigger = root.querySelector<HTMLButtonElement>(".account-trigger")!;
+    const localMenu = root.querySelector<HTMLElement>(".account-menu")!;
+    expect(localTrigger.querySelector(".account-label")?.textContent).toBe("Local session");
+    localTrigger.click();
+    expect(localMenu.querySelector(".account-menu-status")?.textContent).toBe(
+      "Local session · Auth off",
+    );
+    expect(localMenu.textContent).not.toContain("Sign out");
+  });
 });

@@ -485,6 +485,7 @@ export class VaultApp {
       onDeleteMany: (items) => void this.promptDeleteMany(items),
       onRefresh: () => void this.refreshAll(),
       onToggleTheme: () => this.toggleTheme(),
+      onOpenSettings: () => void this.openSettings(),
       onGitPull: () => this.handleGitPull(),
       onGitSync: () => this.handleGitSync(),
       onOpenGitChanges: () => void this.openGitChanges(),
@@ -2180,10 +2181,15 @@ export class VaultApp {
     if (this.currentNote && this.saveState === "unsaved") {
       await this.saveCurrentNote();
     }
+    const isCloudflare = this.authStatus?.user?.method === "cloudflare";
     try {
       await api.logout();
     } catch {
       // Proceed to login view regardless
+    }
+    if (isCloudflare) {
+      window.location.assign("/cdn-cgi/access/logout");
+      return;
     }
     this.teardown();
     await this.start("Signed out.");
