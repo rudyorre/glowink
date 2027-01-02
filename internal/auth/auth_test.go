@@ -122,6 +122,8 @@ func TestPINHashVerifyAndRateLimiting(t *testing.T) {
 func TestGoogleOAuthCallbackAndAllowlist(t *testing.T) {
 	var wantChallenge string
 	var userinfoEmail string
+	var userinfoName string
+	var userinfoPicture string
 	var userinfoVerified bool
 
 	oauthServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -151,6 +153,8 @@ func TestGoogleOAuthCallbackAndAllowlist(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"email":          userinfoEmail,
 				"email_verified": userinfoVerified,
+				"name":           userinfoName,
+				"picture":        userinfoPicture,
 			})
 		default:
 			http.NotFound(w, r)
@@ -188,6 +192,9 @@ func TestGoogleOAuthCallbackAndAllowlist(t *testing.T) {
 		if loc.Query().Get("code_challenge_method") != "S256" || wantChallenge == "" {
 			t.Fatalf("missing PKCE S256 params in %s", loc)
 		}
+		if loc.Query().Get("scope") != "openid email profile" {
+			t.Fatalf("scope = %q, want %q", loc.Query().Get("scope"), "openid email profile")
+		}
 		for _, c := range rr.Result().Cookies() {
 			if c.Name == oauthStateCookieName {
 				stateCookie = c
@@ -199,8 +206,10 @@ func TestGoogleOAuthCallbackAndAllowlist(t *testing.T) {
 		return loc.Query().Get("state"), stateCookie
 	}
 
-	// 1. Happy path for allowlisted verified email.
+	// 1. Happy path for allowlisted verified email with profile name + picture.
 	userinfoEmail = "RudyOrre@gmail.com"
+	userinfoName = "Rudy Orre"
+	userinfoPicture = "https://lh3.googleusercontent.com/a/avatar-123"
 	userinfoVerified = true
 	state, stateCookie := startLogin("/notes/README.md")
 
@@ -223,8 +232,27 @@ func TestGoogleOAuthCallbackAndAllowlist(t *testing.T) {
 	authedReq := httptest.NewRequest(http.MethodGet, "https://vault.example.com/api/tree", nil)
 	authedReq.AddCookie(sessCookie)
 	user, ok := mgr.Authenticate(authedReq)
-	if !ok || user.Email != "rudyorre@gmail.com" || user.Method != "google" {
+	if !ok || user.Email != "rudyorre@gmail.com" || user.Name != "Rudy Orre" || user.AvatarURL != userinfoPicture || user.Method != "google" {
 		t.Fatalf("Authenticate failed: user=%+v ok=%t", user, ok)
+	}
+
+	// Non-HTTPS picture values are dropped rather than stored in the session.
+	userinfoPicture = "javascript:alert(1)"
+	state, stateCookie = startLogin("/")
+	cbReq = httptest.NewRequest(http.MethodGet, "https://vault.example.com/api/auth/google/callback?code=authcode123&state="+url.QueryEscape(state), nil)
+	cbReq.AddCookie(stateCookie)
+	cbRR = httptest.NewRecorder()
+	mgr.HandleGoogleCallback(cbRR, cbReq)
+	sessCookie = nil
+	for _, c := range cbRR.Result().Cookies() {
+		if c.Name == sessionCookieName {
+			sessCookie = c
+		}
+	}
+	authedReq = httptest.NewRequest(http.MethodGet, "https://vault.example.com/api/tree", nil)
+	authedReq.AddCookie(sessCookie)
+	if u2, ok := mgr.Authenticate(authedReq); !ok || u2.AvatarURL != "" {
+		t.Fatalf("expected non-https avatarUrl to be stripped, got user=%+v ok=%t", u2, ok)
 	}
 
 	// 2. Non-allowlisted email rejected with 403.
@@ -334,6 +362,24 @@ func TestCloudflareAccessRS256JWT(t *testing.T) {
 	}
 	if fetchCount.Load() != 1 {
 		t.Errorf("expected JWKS fetched once, got %d", fetchCount.Load())
+	}
+
+	// Optional OIDC profile claims (name + custom.picture) are propagated when present and sanitized.
+	withProfile := validClaims()
+	withProfile["name"] = "Rudy Orre"
+	withProfile["custom"] = map[string]any{"picture": "https://lh3.googleusercontent.com/a/cf-avatar"}
+	profileReq := httptest.NewRequest(http.MethodGet, "https://vault.example.com/api/tree", nil)
+	profileReq.Header.Set("Cf-Access-Jwt-Assertion", signJWT(privKey, map[string]any{"alg": "RS256", "kid": "kid-1"}, withProfile))
+	if u, ok := mgr.Authenticate(profileReq); !ok || u.Name != "Rudy Orre" || u.AvatarURL != "https://lh3.googleusercontent.com/a/cf-avatar" {
+		t.Fatalf("CF JWT with OIDC profile failed: user=%+v ok=%t", u, ok)
+	}
+
+	badPic := validClaims()
+	badPic["picture"] = "http://insecure.example/a.png"
+	badPicReq := httptest.NewRequest(http.MethodGet, "https://vault.example.com/api/tree", nil)
+	badPicReq.Header.Set("Cf-Access-Jwt-Assertion", signJWT(privKey, map[string]any{"alg": "RS256", "kid": "kid-1"}, badPic))
+	if u, ok := mgr.Authenticate(badPicReq); !ok || u.AvatarURL != "" {
+		t.Fatalf("expected non-https CF picture to be dropped, got user=%+v ok=%t", u, ok)
 	}
 
 	// Invalid cases MUST all be rejected.

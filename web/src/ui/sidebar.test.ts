@@ -484,4 +484,48 @@ describe("Sidebar drag-and-drop & multi-select", () => {
     );
     expect(localMenu.textContent).not.toContain("Sign out");
   });
+
+  it("renders HTTPS profile picture with no-referrer and falls back to first letter on error", () => {
+    const sidebar = new Sidebar(root, makeCallbacks());
+
+    sidebar.setAuthStatus({
+      authenticated: true,
+      authRequired: true,
+      user: {
+        email: "rudyorre@gmail.com",
+        name: "Rudy Orre",
+        avatarUrl: "https://lh3.googleusercontent.com/a/photo-123",
+        method: "google",
+      },
+      methods: { google: true, cloudflare: false, pin: false },
+    });
+
+    const avatar = root.querySelector<HTMLElement>(".account-avatar")!;
+    const img = avatar.querySelector<HTMLImageElement>(".account-avatar-img")!;
+    expect(avatar.classList.contains("has-image")).toBe(true);
+    expect(img).not.toBeNull();
+    expect(img.src).toBe("https://lh3.googleusercontent.com/a/photo-123");
+    expect(img.referrerPolicy).toBe("no-referrer");
+
+    // Broken image falls back cleanly to first-letter monogram
+    img.dispatchEvent(new Event("error"));
+    expect(avatar.classList.contains("has-image")).toBe(false);
+    expect(avatar.querySelector("img")).toBeNull();
+    expect(avatar.textContent).toBe("R");
+
+    // Non-HTTPS URLs are ignored in favor of the monogram fallback
+    sidebar.setAuthStatus({
+      authenticated: true,
+      authRequired: true,
+      user: {
+        email: "rudyorre@gmail.com",
+        avatarUrl: "javascript:alert(1)",
+        method: "cloudflare",
+      },
+      methods: { google: false, cloudflare: true, pin: false },
+    });
+    const safeAvatar = root.querySelector<HTMLElement>(".account-avatar")!;
+    expect(safeAvatar.querySelector("img")).toBeNull();
+    expect(safeAvatar.textContent).toBe("R");
+  });
 });

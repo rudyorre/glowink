@@ -31,6 +31,17 @@ function parentDir(path: string): string {
   return idx > 0 ? path.slice(0, idx) : "";
 }
 
+function safeHttpsUrl(raw?: string): string {
+  const trimmed = raw?.trim() || "";
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" ? parsed.toString() : "";
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Computes the destination vault path when moving `fromPath` into `targetDir`.
  * Returns null if the move is a no-op (already in `targetDir`) or invalid (moving a folder into itself/descendant).
@@ -650,10 +661,28 @@ export class Sidebar {
     const avatar = document.createElement("span");
     avatar.className = `account-avatar${isLocal ? " is-local" : ""}`;
     avatar.setAttribute("aria-hidden", "true");
-    if (initialMatch) {
-      avatar.textContent = initialMatch[0].toUpperCase();
+    const renderFallbackAvatar = () => {
+      avatar.classList.remove("has-image");
+      avatar.innerHTML = "";
+      if (initialMatch) {
+        avatar.textContent = initialMatch[0].toUpperCase();
+      } else {
+        avatar.innerHTML = icons.user;
+      }
+    };
+
+    const avatarUrl = !isLocal ? safeHttpsUrl(auth.user?.avatarUrl) : "";
+    if (avatarUrl) {
+      avatar.classList.add("has-image");
+      const img = document.createElement("img");
+      img.className = "account-avatar-img";
+      img.src = avatarUrl;
+      img.alt = "";
+      img.referrerPolicy = "no-referrer";
+      img.addEventListener("error", renderFallbackAvatar, { once: true });
+      avatar.appendChild(img);
     } else {
-      avatar.innerHTML = icons.user;
+      renderFallbackAvatar();
     }
 
     const labelEl = document.createElement("span");

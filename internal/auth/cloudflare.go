@@ -75,12 +75,24 @@ type jwtHeader struct {
 	Kid string `json:"kid"`
 }
 
+type cfIdentity struct {
+	Email     string
+	Name      string
+	AvatarURL string
+}
+
 type cfClaims struct {
-	Aud   audienceClaim `json:"aud"`
-	Iss   string        `json:"iss"`
-	Email string        `json:"email"`
-	Exp   int64         `json:"exp"`
-	Nbf   int64         `json:"nbf"`
+	Aud     audienceClaim `json:"aud"`
+	Iss     string        `json:"iss"`
+	Email   string        `json:"email"`
+	Name    string        `json:"name"`
+	Picture string        `json:"picture"`
+	Custom  struct {
+		Name    string `json:"name"`
+		Picture string `json:"picture"`
+	} `json:"custom"`
+	Exp int64 `json:"exp"`
+	Nbf int64 `json:"nbf"`
 }
 
 // audienceClaim accepts either a JSON string or an array of strings per RFC 7519.
@@ -109,71 +121,84 @@ func (a audienceClaim) contains(target string) bool {
 	return false
 }
 
-// Verify validates a Cloudflare Access RS256 JWT and returns the authenticated email.
-func (v *cfVerifier) Verify(ctx context.Context, token string) (string, error) {
+// Verify validates a Cloudflare Access RS256 JWT and returns the authenticated identity.
+func (v *cfVerifier) Verify(ctx context.Context, token string) (cfIdentity, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return "", errors.New("malformed jwt")
+		return cfIdentity{}, errors.New("malformed jwt")
 	}
 
 	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return "", errors.New("invalid jwt header encoding")
+		return cfIdentity{}, errors.New("invalid jwt header encoding")
 	}
 	var hdr jwtHeader
 	if err := json.Unmarshal(hdrBytes, &hdr); err != nil {
-		return "", errors.New("invalid jwt header json")
+		return cfIdentity{}, errors.New("invalid jwt header json")
 	}
 	if hdr.Alg != "RS256" {
-		return "", fmt.Errorf("unsupported jwt alg: %s", hdr.Alg)
+		return cfIdentity{}, fmt.Errorf("unsupported jwt alg: %s", hdr.Alg)
 	}
 	if hdr.Kid == "" {
-		return "", errors.New("missing jwt kid")
+		return cfIdentity{}, errors.New("missing jwt kid")
 	}
 
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return "", errors.New("invalid jwt payload encoding")
+		return cfIdentity{}, errors.New("invalid jwt payload encoding")
 	}
 	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
-		return "", errors.New("invalid jwt signature encoding")
+		return cfIdentity{}, errors.New("invalid jwt signature encoding")
 	}
 
 	pubKey, err := v.getKey(ctx, hdr.Kid)
 	if err != nil {
-		return "", err
+		return cfIdentity{}, err
 	}
 
 	signingInput := parts[0] + "." + parts[1]
 	digest := sha256.Sum256([]byte(signingInput))
 	if err := rsa.VerifyPKCS1v15(pubKey, crypto.SHA256, digest[:], sigBytes); err != nil {
-		return "", errors.New("invalid jwt signature")
+		return cfIdentity{}, errors.New("invalid jwt signature")
 	}
 
 	var claims cfClaims
 	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return "", errors.New("invalid jwt claims json")
+		return cfIdentity{}, errors.New("invalid jwt claims json")
 	}
 
 	now := v.now().Unix()
 	if claims.Exp <= 0 || now >= claims.Exp {
-		return "", errors.New("jwt expired")
+		return cfIdentity{}, errors.New("jwt expired")
 	}
 	if claims.Nbf > 0 && now < claims.Nbf {
-		return "", errors.New("jwt not yet valid")
+		return cfIdentity{}, errors.New("jwt not yet valid")
 	}
 	if strings.TrimRight(claims.Iss, "/") != v.issuer {
-		return "", fmt.Errorf("invalid jwt issuer: %s", claims.Iss)
+		return cfIdentity{}, fmt.Errorf("invalid jwt issuer: %s", claims.Iss)
 	}
 	if !claims.Aud.contains(v.aud) {
-		return "", errors.New("invalid jwt audience")
+		return cfIdentity{}, errors.New("invalid jwt audience")
 	}
 	email := strings.ToLower(strings.TrimSpace(claims.Email))
 	if email == "" {
-		return "", errors.New("jwt missing email claim")
+		return cfIdentity{}, errors.New("jwt missing email claim")
 	}
-	return email, nil
+
+	name := sanitizeDisplayName(claims.Name)
+	if name == "" {
+		name = sanitizeDisplayName(claims.Custom.Name)
+	}
+	avatarURL := sanitizeAvatarURL(claims.Picture)
+	if avatarURL == "" {
+		avatarURL = sanitizeAvatarURL(claims.Custom.Picture)
+	}
+	return cfIdentity{
+		Email:     email,
+		Name:      name,
+		AvatarURL: avatarURL,
+	}, nil
 }
 
 func (v *cfVerifier) getKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {

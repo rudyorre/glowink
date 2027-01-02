@@ -27,7 +27,7 @@ Returns active session and enabled auth methods.
   "methods": { "google": true, "cloudflare": false, "pin": true, "token": false }
 }
 ```
-(`user` is `null` when unauthenticated; `method` is `"google" | "cloudflare" | "pin" | "token" | "none"`. For Bearer API tokens, `user` includes `name` and `scope: { access, allow?, deny?, respectFrontmatter }`.)
+(`user` is `null` when unauthenticated; `method` is `"google" | "cloudflare" | "pin" | "token" | "none"`. `user` may include optional `name` and HTTPS `avatarUrl` when provided by Google OIDC or Cloudflare Access OIDC claims. For Bearer API tokens, `user` includes `name` and `scope: { access, allow?, deny?, respectFrontmatter }`.)
 
 ### Scoped Bearer API Tokens (`Authorization: Bearer <token>`)
 Tokens are stored as `sha256$<hex>` hashes in a JSON file outside the vault (`{"tokens": [...]}` or `[...]`) and loaded with `--tokens-file` / `GLOWINK_TOKENS_FILE`:

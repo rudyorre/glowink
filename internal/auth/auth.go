@@ -63,10 +63,11 @@ type Config struct {
 
 // User represents the authenticated caller.
 type User struct {
-	Email  string      `json:"email"`
-	Name   string      `json:"name,omitempty"`
-	Method string      `json:"method"`
-	Scope  *TokenScope `json:"scope,omitempty"`
+	Email     string      `json:"email"`
+	Name      string      `json:"name,omitempty"`
+	AvatarURL string      `json:"avatarUrl,omitempty"`
+	Method    string      `json:"method"`
+	Scope     *TokenScope `json:"scope,omitempty"`
 }
 
 // Methods lists enabled authentication methods.
@@ -102,9 +103,11 @@ type Manager struct {
 }
 
 type sessionPayload struct {
-	Email  string `json:"email"`
-	Method string `json:"method"`
-	Exp    int64  `json:"exp"`
+	Email     string `json:"email"`
+	Name      string `json:"name,omitempty"`
+	AvatarURL string `json:"avatarUrl,omitempty"`
+	Method    string `json:"method"`
+	Exp       int64  `json:"exp"`
 }
 
 type oauthStatePayload struct {
@@ -260,8 +263,13 @@ func (m *Manager) Authenticate(r *http.Request) (*User, bool) {
 			}
 		}
 		if token != "" {
-			if email, err := m.cf.Verify(r.Context(), token); err == nil && m.isEmailAllowed(email) {
-				return &User{Email: email, Method: "cloudflare"}, true
+			if id, err := m.cf.Verify(r.Context(), token); err == nil && m.isEmailAllowed(id.Email) {
+				return &User{
+					Email:     id.Email,
+					Name:      id.Name,
+					AvatarURL: id.AvatarURL,
+					Method:    "cloudflare",
+				}, true
 			}
 		}
 	}
@@ -273,7 +281,12 @@ func (m *Manager) Authenticate(r *http.Request) (*User, bool) {
 				switch sess.Method {
 				case "google":
 					if m.methods.Google && m.isEmailAllowed(sess.Email) {
-						return &User{Email: sess.Email, Method: "google"}, true
+						return &User{
+							Email:     sess.Email,
+							Name:      sanitizeDisplayName(sess.Name),
+							AvatarURL: sanitizeAvatarURL(sess.AvatarURL),
+							Method:    "google",
+						}, true
 					}
 				case "pin":
 					if m.methods.Pin {
@@ -377,7 +390,7 @@ func (m *Manager) HandleGoogleLogin(w http.ResponseWriter, r *http.Request) {
 	q.Set("client_id", m.cfg.GoogleClientID)
 	q.Set("redirect_uri", m.googleRedirectURL(r))
 	q.Set("response_type", "code")
-	q.Set("scope", "openid email")
+	q.Set("scope", "openid email profile")
 	q.Set("state", state)
 	q.Set("code_challenge", challenge)
 	q.Set("code_challenge_method", "S256")
@@ -439,21 +452,21 @@ func (m *Manager) HandleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	email, verified, err := m.fetchGoogleUserInfo(r.Context(), accessToken)
+	info, err := m.fetchGoogleUserInfo(r.Context(), accessToken)
 	if err != nil {
 		writeAuthError(w, http.StatusUnauthorized, "failed to verify google account", "oauth_userinfo_failed")
 		return
 	}
-	if !verified {
+	if !info.EmailVerified {
 		writeAuthError(w, http.StatusForbidden, "google email is not verified", "email_not_verified")
 		return
 	}
-	if !m.isEmailAllowed(email) {
+	if !m.isEmailAllowed(info.Email) {
 		writeAuthError(w, http.StatusForbidden, "account is not authorized for this vault", "email_not_allowed")
 		return
 	}
 
-	if err := m.setSessionCookie(w, r, email, "google"); err != nil {
+	if err := m.setSessionCookie(w, r, info.Email, info.Name, info.Picture, "google"); err != nil {
 		writeAuthError(w, http.StatusInternalServerError, "failed to create session", "internal_error")
 		return
 	}
@@ -498,34 +511,48 @@ func (m *Manager) exchangeGoogleCode(ctx context.Context, code, verifier, redire
 	return tok.AccessToken, nil
 }
 
-func (m *Manager) fetchGoogleUserInfo(ctx context.Context, accessToken string) (string, bool, error) {
+type googleUserInfo struct {
+	Email         string
+	EmailVerified bool
+	Name          string
+	Picture       string
+}
+
+func (m *Manager) fetchGoogleUserInfo(ctx context.Context, accessToken string) (googleUserInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.cfg.GoogleUserInfoURL, nil)
 	if err != nil {
-		return "", false, err
+		return googleUserInfo{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
-		return "", false, err
+		return googleUserInfo{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", false, fmt.Errorf("userinfo endpoint status %d", resp.StatusCode)
+		return googleUserInfo{}, fmt.Errorf("userinfo endpoint status %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", false, err
+		return googleUserInfo{}, err
 	}
 	var ui struct {
 		Email         string `json:"email"`
 		EmailVerified bool   `json:"email_verified"`
+		Name          string `json:"name"`
+		Picture       string `json:"picture"`
 	}
 	if err := json.Unmarshal(body, &ui); err != nil {
-		return "", false, err
+		return googleUserInfo{}, err
 	}
-	return strings.ToLower(strings.TrimSpace(ui.Email)), ui.EmailVerified, nil
+	return googleUserInfo{
+		Email:         strings.ToLower(strings.TrimSpace(ui.Email)),
+		EmailVerified: ui.EmailVerified,
+		Name:          sanitizeDisplayName(ui.Name),
+		Picture:       sanitizeAvatarURL(ui.Picture),
+	}, nil
 }
 
 // HandlePINLogin verifies POST /api/auth/pin with scrypt and per-IP + global rate limiting.
@@ -566,7 +593,7 @@ func (m *Manager) HandlePINLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	m.pinLimiter.RecordSuccess(ip)
-	if err := m.setSessionCookie(w, r, m.primaryEmail, "pin"); err != nil {
+	if err := m.setSessionCookie(w, r, m.primaryEmail, "", "", "pin"); err != nil {
 		writeAuthError(w, http.StatusInternalServerError, "failed to create session", "internal_error")
 		return
 	}
@@ -677,11 +704,13 @@ func (m *Manager) CheckCSRF(r *http.Request) error {
 	return nil
 }
 
-func (m *Manager) setSessionCookie(w http.ResponseWriter, r *http.Request, email, method string) error {
+func (m *Manager) setSessionCookie(w http.ResponseWriter, r *http.Request, email, name, avatarURL, method string) error {
 	tok, err := m.signToken(sessionPayload{
-		Email:  email,
-		Method: method,
-		Exp:    m.now().Add(m.cfg.SessionTTL).Unix(),
+		Email:     email,
+		Name:      sanitizeDisplayName(name),
+		AvatarURL: sanitizeAvatarURL(avatarURL),
+		Method:    method,
+		Exp:       m.now().Add(m.cfg.SessionTTL).Unix(),
 	})
 	if err != nil {
 		return err
@@ -696,6 +725,39 @@ func (m *Manager) setSessionCookie(w http.ResponseWriter, r *http.Request, email
 		Secure:   m.isSecureRequest(r),
 	})
 	return nil
+}
+
+func sanitizeAvatarURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 512 {
+		return ""
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	u, err := url.Parse(s)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return s
+}
+
+func sanitizeDisplayName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if len(s) > 128 {
+		s = s[:128]
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	return s
 }
 
 func (m *Manager) signToken(v any) (string, error) {
