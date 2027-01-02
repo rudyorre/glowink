@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api";
 import { resetLocalFontsCacheForTests } from "../fonts";
-import { openChoiceDialog, openQuickSwitcher, openSettingsDialog } from "./modal";
+import { openChoiceDialog, openGitChangesDialog, openQuickSwitcher, openSettingsDialog } from "./modal";
 
 describe("Quick Switcher modal", () => {
   afterEach(() => {
@@ -732,5 +732,124 @@ describe("Quick Switcher modal", () => {
 
     document.querySelector<HTMLButtonElement>(".settings-close-btn")!.click();
     await expect(p2).resolves.toBe(false);
+  });
+
+  it("configures Git Auto-Sync in General settings when git is enabled", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const p = openSettingsDialog({
+      activeVault: "",
+      gitEnabled: true,
+      gitSync: { autoSyncEnabled: false, autoSyncIntervalMinutes: 1440 },
+      vimMode: false,
+      showLineNumber: true,
+      configs: [
+        {
+          vault: "",
+          label: "vault",
+          enabled: true,
+          folder: "",
+          format: "YYYY-MM-DD",
+          template: "",
+          hasCustomConfig: false,
+        },
+      ],
+      onSave,
+    });
+
+    const toggle = document.querySelector<HTMLInputElement>('input[name="autoSyncEnabled"]')!;
+    const select = document.querySelector<HTMLSelectElement>('select[name="autoSyncIntervalMinutes"]')!;
+    const saveBtn = document.querySelector<HTMLButtonElement>('.settings-actions button[type="submit"]')!;
+
+    expect(toggle.checked).toBe(false);
+    expect(select.disabled).toBe(true);
+    expect(select.value).toBe("1440");
+    expect(saveBtn.disabled).toBe(true);
+
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event("change"));
+    expect(select.disabled).toBe(false);
+    expect(saveBtn.disabled).toBe(false);
+
+    select.value = "360";
+    select.dispatchEvent(new Event("change"));
+
+    document.querySelector<HTMLFormElement>(".settings-form")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await expect(p).resolves.toBe(true);
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        gitSync: { autoSyncEnabled: true, autoSyncIntervalMinutes: 360 },
+      }),
+    );
+  });
+});
+
+describe("Git Changes modal", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  it("lists pending files with status badges, opens clickable notes, and opens auto-sync settings", async () => {
+    const onOpenNote = vi.fn();
+    const onOpenAsset = vi.fn();
+    const onGitSync = vi.fn().mockResolvedValue(undefined);
+    const onOpenSettings = vi.fn();
+    const status = {
+      enabled: true,
+      branch: "master",
+      ahead: 0,
+      behind: 0,
+      changed: 3,
+      dirty: true,
+      files: ["M Projects/Plan.md", "?? Daily/New.md", "D Old.md"],
+      changes: [
+        { path: "Projects/Plan.md", status: "modified", code: "M" },
+        { path: "Daily/New.md", status: "untracked", code: "??" },
+        { path: "Old.md", status: "deleted", code: "D" },
+      ],
+      lastCommit: "2027-01-01T12:00:00Z glowink: web edit",
+      autoSync: { enabled: true, intervalMinutes: 1440 },
+    };
+
+    const p1 = openGitChangesDialog({
+      initialStatus: status,
+      refreshStatus: vi.fn().mockResolvedValue(status),
+      onOpenNote,
+      onOpenAsset,
+      onGitSync,
+      onOpenSettings,
+    });
+
+    const rows = Array.from(document.querySelectorAll<HTMLElement>(".git-change-row"));
+    expect(rows).toHaveLength(3);
+    expect(rows[0].tagName).toBe("BUTTON");
+    expect(rows[0].querySelector(".git-change-badge")?.textContent).toBe("Modified");
+    expect(rows[0].querySelector(".git-change-name")?.textContent).toBe("Plan.md");
+    expect(rows[0].querySelector(".git-change-dir")?.textContent).toBe("Projects");
+    expect(rows[1].querySelector(".git-change-badge")?.textContent).toBe("New");
+    // Deleted files are visible but not clickable to open
+    expect(rows[2].tagName).toBe("DIV");
+    expect(rows[2].querySelector(".git-change-badge")?.textContent).toBe("Deleted");
+
+    expect(document.querySelector(".git-autosync-title")?.textContent).toBe("Auto-sync: Daily");
+
+    rows[0].click();
+    await p1;
+    expect(onOpenNote).toHaveBeenCalledWith("Projects/Plan.md");
+
+    // Reopen and verify Configure button invokes onOpenSettings
+    const p2 = openGitChangesDialog({
+      initialStatus: status,
+      refreshStatus: vi.fn().mockResolvedValue(status),
+      onOpenNote,
+      onOpenAsset,
+      onGitSync,
+      onOpenSettings,
+    });
+    document.querySelector<HTMLButtonElement>(".git-autosync-bar button")!.click();
+    await p2;
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 });

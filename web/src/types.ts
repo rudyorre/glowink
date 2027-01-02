@@ -71,6 +71,15 @@ export interface SaveFontsResponse {
   fonts: VaultFontConfig[];
 }
 
+export interface GitSyncConfig {
+  autoSyncEnabled: boolean;
+  autoSyncIntervalMinutes: number;
+}
+
+export interface SaveGitConfigResponse {
+  gitSync: GitSyncConfig;
+}
+
 export interface VaultConfig {
   vaultName: string;
   vimMode: boolean;
@@ -84,6 +93,7 @@ export interface VaultConfig {
   baseFontSize?: number;
   fonts?: VaultFontConfig[];
   gitEnabled: boolean;
+  gitSync?: GitSyncConfig;
   version?: string;
   repoUrl?: string;
   dailyNotes?: DailyNoteConfig[];
@@ -272,6 +282,29 @@ export interface GraphResponse {
   edges: GraphEdge[];
 }
 
+export interface GitFileChange {
+  path: string;
+  oldPath?: string;
+  status:
+    | "added"
+    | "modified"
+    | "deleted"
+    | "renamed"
+    | "copied"
+    | "untracked"
+    | "unmerged"
+    | string;
+  code: string;
+}
+
+export interface GitAutoSyncStatus {
+  enabled: boolean;
+  intervalMinutes: number;
+  lastSyncAt?: string;
+  nextSyncAt?: string;
+  lastError?: string;
+}
+
 export interface GitStatusResponse {
   enabled: boolean;
   branch: string;
@@ -280,7 +313,9 @@ export interface GitStatusResponse {
   changed: number;
   dirty: boolean;
   files: string[];
+  changes?: GitFileChange[];
   lastCommit: string;
+  autoSync?: GitAutoSyncStatus;
 }
 
 export interface GitPullResponse {

@@ -4,6 +4,10 @@ import { icons } from "../icons";
 import type { FileEntry } from "../types";
 
 export {
+  openGitChangesDialog,
+  type GitChangesDialogOptions,
+} from "./gitChanges";
+export {
   openSettingsDialog,
   type SettingsDialogOptions,
   type SettingsSavePayload,

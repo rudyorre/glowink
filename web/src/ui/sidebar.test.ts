@@ -388,4 +388,33 @@ describe("Sidebar drag-and-drop & multi-select", () => {
     expect(versionEl.textContent).toBe("dev");
     expect(versionEl.href).toBe("https://github.com/rudyorre/glowink/releases");
   });
+
+  it("renders a clickable git status pill that opens the changes inspector", () => {
+    const onOpenGitChanges = vi.fn();
+    const sidebar = new Sidebar(root, makeCallbacks({ onOpenGitChanges }));
+
+    sidebar.setGitStatus({
+      enabled: true,
+      branch: "master",
+      ahead: 1,
+      behind: 0,
+      changed: 2,
+      dirty: true,
+      files: ["M README.md", "?? Daily/2027-01-02.md"],
+      changes: [
+        { path: "README.md", status: "modified", code: "M" },
+        { path: "Daily/2027-01-02.md", status: "untracked", code: "??" },
+      ],
+      lastCommit: "2027-01-01T12:00:00Z init",
+    });
+
+    const pill = root.querySelector<HTMLButtonElement>(".git-pill");
+    expect(pill).not.toBeNull();
+    expect(pill!.tagName).toBe("BUTTON");
+    expect(pill!.classList.contains("is-dirty")).toBe(true);
+    expect(pill!.textContent).toBe("2 changed · ↑1");
+
+    pill!.click();
+    expect(onOpenGitChanges).toHaveBeenCalledTimes(1);
+  });
 });
