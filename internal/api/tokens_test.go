@@ -335,6 +335,7 @@ func TestScopedReadTokenEnforcesBoundariesAcrossAllReadEndpoints(t *testing.T) {
 		{http.MethodPut, "/api/fonts", `{"vault":"Projects"}`},
 		{http.MethodPut, "/api/hotkeys", `{"hotkeys":{}}`},
 		{http.MethodPut, "/api/daily-note/config", `{"vault":"Projects","folder":"Daily","format":"YYYY-MM-DD"}`},
+		{http.MethodPut, "/api/git/config", `{"autoSyncEnabled":true,"autoSyncIntervalMinutes":1440}`},
 		{http.MethodPost, "/api/git/pull", ``},
 		{http.MethodPost, "/api/git/sync", `{}`},
 	}
@@ -395,6 +396,7 @@ func TestScopedReadWriteTokenEnforcesWriteAndRenameBoundaries(t *testing.T) {
 		{http.MethodPut, "/api/fonts", `{"vault":"Projects","baseFontSize":18}`},
 		{http.MethodPut, "/api/hotkeys", `{"hotkeys":{}}`},
 		{http.MethodPut, "/api/daily-note/config", `{"vault":"Projects","folder":"Daily","format":"YYYY-MM-DD"}`},
+		{http.MethodPut, "/api/git/config", `{"autoSyncEnabled":true,"autoSyncIntervalMinutes":1440}`},
 		{http.MethodPost, "/api/git/pull", ``},
 		{http.MethodPost, "/api/git/sync", `{}`},
 	} {

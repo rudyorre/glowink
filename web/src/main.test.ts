@@ -27,7 +27,7 @@ function mockBrowserApis(): void {
 }
 
 async function mountTestApp(
-  opts: { note?: string; version?: string } = { note: "README.md" },
+  opts: { note?: string; version?: string; gitEnabled?: boolean } = { note: "README.md" },
 ): Promise<{
   app: VaultApp;
   root: HTMLElement;
@@ -52,7 +52,8 @@ async function mountTestApp(
     alwaysUpdateLinks: true,
     accentColor: "#de38ff",
     theme: "light",
-    gitEnabled: false,
+    gitEnabled: opts.gitEnabled ?? false,
+    gitSync: { autoSyncEnabled: false, autoSyncIntervalMinutes: 1440 },
     version: opts.version ?? "v0.1.0",
     repoUrl: "https://github.com/rudyorre/glowink",
     dailyNotes: [
@@ -697,6 +698,58 @@ describe("Modal focus restoration", () => {
     expect(document.querySelector<HTMLButtonElement>(".settings-tab.is-active")?.textContent).toBe("Appearance");
     document.querySelector<HTMLButtonElement>(".settings-close-btn")!.click();
     await vi.waitFor(() => expect(document.querySelector(".settings-modal")).toBeNull());
+  });
+
+  it("opens Git Changes modal from sidebar chip and saves Git Auto-Sync config from Settings", async () => {
+    const gitStatus = {
+      enabled: true,
+      branch: "master",
+      ahead: 0,
+      behind: 0,
+      changed: 2,
+      dirty: true,
+      files: ["M README.md", "?? Daily/2027-01-02.md"],
+      changes: [
+        { path: "README.md", status: "modified", code: "M" },
+        { path: "Daily/2027-01-02.md", status: "untracked", code: "??" },
+      ],
+      lastCommit: "2027-01-01T12:00:00Z initial",
+      autoSync: { enabled: false, intervalMinutes: 1440 },
+    };
+    vi.spyOn(api, "getGitStatus").mockResolvedValue(gitStatus);
+    const saveGitConfigSpy = vi.spyOn(api, "saveGitConfig").mockResolvedValue({
+      gitSync: { autoSyncEnabled: true, autoSyncIntervalMinutes: 1440 },
+    });
+
+    const { root } = await mountTestApp({ note: "README.md", gitEnabled: true });
+
+    const gitPill = await vi.waitFor(() => {
+      const btn = root.querySelector<HTMLButtonElement>(".git-pill");
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+    expect(gitPill.textContent).toBe("2 changed");
+
+    gitPill.click();
+    await vi.waitFor(() => expect(document.querySelector(".git-changes-modal")).not.toBeNull());
+    expect(document.querySelectorAll(".git-change-row")).toHaveLength(2);
+
+    // Jump directly to Settings via Configure button
+    document.querySelector<HTMLButtonElement>(".git-autosync-bar button")!.click();
+    await vi.waitFor(() => expect(document.querySelector(".settings-modal")).not.toBeNull());
+
+    const autoSyncToggle = document.querySelector<HTMLInputElement>('input[name="autoSyncEnabled"]')!;
+    autoSyncToggle.checked = true;
+    autoSyncToggle.dispatchEvent(new Event("change"));
+
+    document.querySelector<HTMLFormElement>(".settings-form")!.dispatchEvent(
+      new Event("submit", { cancelable: true }),
+    );
+    await vi.waitFor(() => expect(document.querySelector(".settings-modal")).toBeNull());
+    expect(saveGitConfigSpy).toHaveBeenCalledWith({
+      autoSyncEnabled: true,
+      autoSyncIntervalMinutes: 1440,
+    });
   });
 });
 

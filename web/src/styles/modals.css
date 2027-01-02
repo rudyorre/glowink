@@ -996,6 +996,218 @@
   font-size: 12.5px;
 }
 
+.settings-git-error {
+  color: var(--danger);
+}
+
+/* --- Git Changes Modal --- */
+.git-changes-modal {
+  max-width: 520px;
+  max-height: min(600px, calc(100dvh - 48px));
+}
+
+.git-changes-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.git-changes-branch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.git-autosync-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.git-autosync-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.git-autosync-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.git-autosync-meta {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.git-autosync-error {
+  padding: 8px 16px;
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  word-break: break-word;
+}
+
+.git-changes-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 340px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.git-changes-empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.git-change-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: none;
+  background: transparent;
+  padding: 7px 10px;
+  border-radius: 7px;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.git-change-row.is-clickable {
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.git-change-row.is-clickable:hover {
+  background: var(--bg-hover);
+}
+
+.git-change-row.is-clickable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.git-change-badge {
+  flex-shrink: 0;
+  min-width: 62px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+.git-change-badge.is-untracked,
+.git-change-badge.is-added {
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.git-change-badge.is-modified {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
+.git-change-badge.is-deleted,
+.git-change-badge.is-unmerged {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.git-change-badge.is-renamed,
+.git-change-badge.is-copied {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.git-change-path-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.git-change-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-change-dir {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-changes-note {
+  padding: 6px 16px 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  border-top: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.git-changes-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px 12px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  flex-shrink: 0;
+}
+
+.git-changes-last-commit {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-changes-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 /* --- Toasts --- */
 .toast-stack {
   position: fixed;

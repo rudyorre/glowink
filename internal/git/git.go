@@ -29,16 +29,35 @@ var syncPathspecs = []string{
 // ErrDisabled is returned when git operations are requested for a vault without .git.
 var ErrDisabled = errors.New("git is not enabled for this vault")
 
+// FileChange represents one file that will be staged on the next git sync.
+type FileChange struct {
+	Path    string `json:"path"`
+	OldPath string `json:"oldPath,omitempty"`
+	Status  string `json:"status"`
+	Code    string `json:"code"`
+}
+
+// AutoSyncStatus reports runtime state for the server-side auto-sync scheduler.
+type AutoSyncStatus struct {
+	Enabled         bool   `json:"enabled"`
+	IntervalMinutes int    `json:"intervalMinutes"`
+	LastSyncAt      string `json:"lastSyncAt,omitempty"`
+	NextSyncAt      string `json:"nextSyncAt,omitempty"`
+	LastError       string `json:"lastError,omitempty"`
+}
+
 // Status matches GET /api/git/status.
 type Status struct {
-	Enabled    bool     `json:"enabled"`
-	Branch     string   `json:"branch"`
-	Ahead      int      `json:"ahead"`
-	Behind     int      `json:"behind"`
-	Changed    int      `json:"changed"`
-	Dirty      bool     `json:"dirty"`
-	Files      []string `json:"files"`
-	LastCommit string   `json:"lastCommit"`
+	Enabled    bool            `json:"enabled"`
+	Branch     string          `json:"branch"`
+	Ahead      int             `json:"ahead"`
+	Behind     int             `json:"behind"`
+	Changed    int             `json:"changed"`
+	Dirty      bool            `json:"dirty"`
+	Files      []string        `json:"files"`
+	Changes    []FileChange    `json:"changes"`
+	LastCommit string          `json:"lastCommit"`
+	AutoSync   *AutoSyncStatus `json:"autoSync,omitempty"`
 }
 
 // PullResult matches POST /api/git/pull.
@@ -83,19 +102,19 @@ func (c *Client) Enabled() bool {
 // Status returns the current repository branch, ahead/behind counts, dirty files, and last commit.
 func (c *Client) Status(ctx context.Context) (Status, error) {
 	if !c.Enabled() {
-		return Status{Enabled: false, Files: []string{}}, nil
+		return Status{Enabled: false, Files: []string{}, Changes: []FileChange{}}, nil
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	statusArgs := append([]string{"status", "--porcelain=v1", "-b", "--"}, syncPathspecs...)
+	statusArgs := append([]string{"-c", "core.quotepath=false", "status", "--porcelain=v1", "-uall", "-z", "-b", "--"}, syncPathspecs...)
 	out, err := c.run(ctx, statusArgs...)
 	if err != nil {
 		return Status{}, fmt.Errorf("git status: %w", err)
 	}
 
-	st := parsePorcelainStatus(out)
+	st := parsePorcelainStatusZ(out)
 	st.Enabled = true
 
 	if lastOut, err := c.run(ctx, "log", "-n", "1", "--format=%cI %s"); err == nil {
@@ -223,23 +242,76 @@ func (c *Client) run(ctx context.Context, args ...string) (string, error) {
 	return out, nil
 }
 
-func parsePorcelainStatus(out string) Status {
-	st := Status{Files: []string{}}
-	lines := strings.Split(strings.TrimRight(out, "\r\n"), "\n")
-	for _, raw := range lines {
-		line := strings.TrimRight(raw, "\r")
-		if line == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "## ") {
-			st.Branch, st.Ahead, st.Behind = parseBranchHeader(strings.TrimPrefix(line, "## "))
-			continue
-		}
-		st.Files = append(st.Files, strings.TrimSpace(line))
+func parsePorcelainStatusZ(out string) Status {
+	st := Status{
+		Files:   []string{},
+		Changes: []FileChange{},
 	}
-	st.Changed = len(st.Files)
+	tokens := strings.Split(out, "\x00")
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok == "" {
+			continue
+		}
+		if strings.HasPrefix(tok, "## ") {
+			st.Branch, st.Ahead, st.Behind = parseBranchHeader(strings.TrimPrefix(tok, "## "))
+			continue
+		}
+		if len(tok) < 4 || tok[2] != ' ' {
+			continue
+		}
+		xy := tok[:2]
+		filePath := tok[3:]
+		oldPath := ""
+		// In porcelain v1 -z format, rename/copy entries emit destination first, then NUL + source path.
+		if xy[0] == 'R' || xy[1] == 'R' || xy[0] == 'C' || xy[1] == 'C' {
+			if i+1 < len(tokens) {
+				i++
+				oldPath = tokens[i]
+			}
+		}
+
+		statusLabel, code := classifyPorcelainCode(xy)
+		st.Changes = append(st.Changes, FileChange{
+			Path:    filePath,
+			OldPath: oldPath,
+			Status:  statusLabel,
+			Code:    code,
+		})
+		if oldPath != "" {
+			st.Files = append(st.Files, fmt.Sprintf("%s %s -> %s", code, oldPath, filePath))
+		} else {
+			st.Files = append(st.Files, fmt.Sprintf("%s %s", code, filePath))
+		}
+	}
+	st.Changed = len(st.Changes)
 	st.Dirty = st.Changed > 0
 	return st
+}
+
+func classifyPorcelainCode(xy string) (status, code string) {
+	if xy == "??" {
+		return "untracked", "??"
+	}
+	code = strings.TrimSpace(xy)
+	if code == "" {
+		code = xy
+	}
+	x, y := xy[0], xy[1]
+	switch {
+	case x == 'U' || y == 'U' || xy == "AA" || xy == "DD":
+		return "unmerged", code
+	case x == 'R' || y == 'R':
+		return "renamed", code
+	case x == 'C' || y == 'C':
+		return "copied", code
+	case x == 'D' || y == 'D':
+		return "deleted", code
+	case x == 'A' || y == 'A':
+		return "added", code
+	default:
+		return "modified", code
+	}
 }
 
 func parseBranchHeader(hdr string) (branch string, ahead, behind int) {

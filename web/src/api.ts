@@ -9,6 +9,7 @@ import type {
   FolderResponse,
   GitPullResponse,
   GitStatusResponse,
+  GitSyncConfig,
   GitSyncResponse,
   GraphResponse,
   HotkeysMap,
@@ -18,6 +19,7 @@ import type {
   ResolveResponse,
   SaveDailyNoteConfigResponse,
   SaveFontsResponse,
+  SaveGitConfigResponse,
   SaveHotkeysResponse,
   SaveNoteResponse,
   SearchResponse,
@@ -255,6 +257,10 @@ export const api = {
 
   getGitStatus(): Promise<GitStatusResponse> {
     return request<GitStatusResponse>("/api/git/status");
+  },
+
+  saveGitConfig(cfg: GitSyncConfig): Promise<SaveGitConfigResponse> {
+    return request<SaveGitConfigResponse>("/api/git/config", jsonInit("PUT", cfg));
   },
 
   gitPull(): Promise<GitPullResponse> {

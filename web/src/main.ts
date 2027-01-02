@@ -55,6 +55,7 @@ import type {
   ChangelogResponse,
   DailyNoteConfig,
   FileEntry,
+  GitStatusResponse,
   NoteResponse,
   SaveState,
   TreeNode,
@@ -77,6 +78,7 @@ import { InfoDrawer } from "./ui/info";
 export { releaseHref };
 import {
   openConfirmDialog,
+  openGitChangesDialog,
   openPromptDialog,
   openQuickSwitcher,
   openSettingsDialog,
@@ -226,6 +228,8 @@ export class VaultApp {
   private saveInFlight: Promise<boolean> | null = null;
   private closeQuickSwitcher: (() => void) | null = null;
   private settingsOpen = false;
+  private gitChangesOpen = false;
+  private lastGitStatus: GitStatusResponse | null = null;
   private lastSettingsTab: SettingsTabId = "general";
   private lastSettingsScrollTops: Partial<Record<SettingsTabId, number>> = {};
 
@@ -483,6 +487,7 @@ export class VaultApp {
       onToggleTheme: () => this.toggleTheme(),
       onGitPull: () => this.handleGitPull(),
       onGitSync: () => this.handleGitSync(),
+      onOpenGitChanges: () => void this.openGitChanges(),
       onLogout: () => this.handleLogout(),
     });
 
@@ -958,16 +963,21 @@ export class VaultApp {
     }
   }
 
-  private async refreshGitStatus(): Promise<void> {
+  private async refreshGitStatus(): Promise<GitStatusResponse | null> {
     if (!this.config.gitEnabled) {
+      this.lastGitStatus = null;
       this.sidebar.setGitStatus(null);
-      return;
+      return null;
     }
     try {
       const status = await api.getGitStatus();
+      this.lastGitStatus = status;
       this.sidebar.setGitStatus(status);
+      return status;
     } catch {
+      this.lastGitStatus = null;
       this.sidebar.setGitStatus(null);
+      return null;
     }
   }
 
@@ -1648,6 +1658,10 @@ export class VaultApp {
         this.scheduleVaultRefresh();
         return;
       }
+      case "git_status": {
+        void this.refreshGitStatus();
+        return;
+      }
     }
   }
 
@@ -2228,6 +2242,40 @@ export class VaultApp {
     }
   }
 
+  private async openGitChanges(): Promise<void> {
+    if (!this.config.gitEnabled || this.gitChangesOpen) return;
+    if (this.closeQuickSwitcher) {
+      this.closeQuickSwitcher();
+    }
+    this.gitChangesOpen = true;
+    const initialStatus: GitStatusResponse = this.lastGitStatus ?? {
+      enabled: true,
+      branch: "",
+      ahead: 0,
+      behind: 0,
+      changed: 0,
+      dirty: false,
+      files: [],
+      changes: [],
+      lastCommit: "",
+    };
+    try {
+      await openGitChangesDialog({
+        initialStatus,
+        refreshStatus: async () => {
+          const fresh = await this.refreshGitStatus();
+          return fresh ?? initialStatus;
+        },
+        onOpenNote: (path) => void this.openNote(path),
+        onOpenAsset: (path) => this.openAsset(path),
+        onGitSync: () => this.handleGitSync(),
+        onOpenSettings: () => void this.openSettings("general"),
+      });
+    } finally {
+      this.gitChangesOpen = false;
+    }
+  }
+
   private async openSettings(initialTab?: SettingsTabId): Promise<void> {
     if (this.settingsOpen) return;
     if (this.closeQuickSwitcher) {
@@ -2240,6 +2288,9 @@ export class VaultApp {
       await openSettingsDialog({
         configs,
         activeVault: this.activeVault,
+        gitEnabled: this.config.gitEnabled,
+        gitSync: this.config.gitSync,
+        gitAutoSyncStatus: this.lastGitStatus?.autoSync,
         themeMode: this.theme,
         colorTheme: this.colorTheme,
         homeAscii: this.homeAsciiStyle,
@@ -2323,6 +2374,20 @@ export class VaultApp {
             void this.refreshGitStatus();
           }
 
+          const existingGitSync = {
+            autoSyncEnabled: Boolean(this.config.gitSync?.autoSyncEnabled),
+            autoSyncIntervalMinutes: this.config.gitSync?.autoSyncIntervalMinutes || 1440,
+          };
+          const gitSyncChanged =
+            this.config.gitEnabled &&
+            (payload.gitSync.autoSyncEnabled !== existingGitSync.autoSyncEnabled ||
+              payload.gitSync.autoSyncIntervalMinutes !== existingGitSync.autoSyncIntervalMinutes);
+          if (gitSyncChanged) {
+            const res = await api.saveGitConfig(payload.gitSync);
+            this.config.gitSync = res.gitSync;
+            void this.refreshGitStatus();
+          }
+
           const themeChanged =
             payload.themeMode !== this.theme || payload.colorTheme !== this.colorTheme;
           if (themeChanged) {
@@ -2378,7 +2443,7 @@ export class VaultApp {
           this.applyVaultScope();
           this.homeAscii?.refreshLayout();
 
-          if (dailyChanged || fontsChanged || themeChanged || homeAsciiChanged || vimChanged || lineNumChanged || shortcutsChanged) {
+          if (dailyChanged || fontsChanged || themeChanged || homeAsciiChanged || vimChanged || lineNumChanged || shortcutsChanged || gitSyncChanged) {
             showToast("Settings saved", "success");
           } else if (prevVault !== this.activeVault) {
             const label = this.getActiveVaultConfig().label;

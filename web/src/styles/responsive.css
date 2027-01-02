@@ -195,9 +195,19 @@
 
   .quick-switcher,
   .choice-modal,
-  .dialog-modal {
+  .dialog-modal,
+  .git-changes-modal {
     max-width: 100%;
     border-radius: 12px;
+  }
+
+  .git-changes-footer {
+    flex-wrap: wrap;
+  }
+
+  .git-changes-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 
   .dialog-modal {

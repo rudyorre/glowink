@@ -114,6 +114,7 @@ export interface SidebarCallbacks {
   onToggleTheme: () => void;
   onGitPull: () => Promise<void>;
   onGitSync: () => Promise<void>;
+  onOpenGitChanges?: () => void;
   onLogout: () => Promise<void>;
 }
 
@@ -472,7 +473,8 @@ export class Sidebar {
       branchBadge.title = `Last commit: ${status.lastCommit}`;
     }
 
-    const statusPill = document.createElement("span");
+    const statusPill = document.createElement("button");
+    statusPill.type = "button";
     statusPill.className = `git-pill${status.dirty ? " is-dirty" : ""}`;
     const parts: string[] = [];
     if (status.dirty) {
@@ -483,9 +485,18 @@ export class Sidebar {
     if (status.ahead > 0) parts.push(`↑${status.ahead}`);
     if (status.behind > 0) parts.push(`↓${status.behind}`);
     statusPill.textContent = parts.join(" · ");
-    if ((status.files ?? []).length > 0) {
-      statusPill.title = (status.files ?? []).join("\n");
-    }
+    statusPill.title = status.dirty
+      ? `${status.changed} ${status.changed === 1 ? "file" : "files"} pending sync — click to inspect`
+      : "Working tree clean — click to inspect Git status";
+    statusPill.setAttribute(
+      "aria-label",
+      status.dirty
+        ? `Inspect ${status.changed} pending Git ${status.changed === 1 ? "change" : "changes"}`
+        : "Inspect Git status",
+    );
+    statusPill.addEventListener("click", () => {
+      this.cb.onOpenGitChanges?.();
+    });
 
     infoRow.append(branchBadge, statusPill);
 

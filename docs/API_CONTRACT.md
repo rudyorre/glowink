@@ -37,7 +37,7 @@ Tokens are stored as `sha256$<hex>` hashes in a JSON file outside the vault (`{"
 - `expiresAt`: optional RFC3339 expiration timestamp.
 - Scope enforcement applies uniformly across `/api/tree`, `/api/files`, `/api/search`, `/api/tags`, `/api/graph`, `/api/resolve`, `/api/note` (filtering `backlinks` and outgoing `links[].resolvedPath`), `/api/asset`, `/api/config`, and mutating note/folder/daily-note endpoints.
 - Denied paths return `403` (`code: "forbidden"`); reading or deleting a frontmatter-opted-out note returns `404` (`code: "not_found"`) so opted-out notes cannot be enumerated.
-- Bearer API tokens cannot mutate vault settings (`PUT /api/fonts`, `PUT /api/hotkeys`, `PUT /api/daily-note/config`) or run git operations (`POST /api/git/pull`, `POST /api/git/sync`; restricted tokens also receive `403` on `GET /api/git/status`).
+- Bearer API tokens cannot mutate vault settings (`PUT /api/fonts`, `PUT /api/hotkeys`, `PUT /api/daily-note/config`, `PUT /api/git/config`) or run git operations (`POST /api/git/pull`, `POST /api/git/sync`; restricted tokens also receive `403` on `GET /api/git/status`).
 
 ### `GET /api/auth/google/login`
 Redirects (`302`) to Google OIDC authorization URL using PKCE + state cookie. Optional `?next=/...` (relative path only).
@@ -60,7 +60,7 @@ Clears session cookie.
 ## Vault Config & Tree
 
 ### `GET /api/config`
-Reads `.obsidian/app.json`, `.obsidian/appearance.json`, `.obsidian/daily-notes.json`, and `.obsidian/glowink-hotkeys.json` plus server metadata.
+Reads `.obsidian/app.json`, `.obsidian/appearance.json`, `.obsidian/daily-notes.json`, `.obsidian/glowink-hotkeys.json`, and `.obsidian/glowink-git.json` plus server metadata.
 - `200`:
 ```json
 {
@@ -84,6 +84,10 @@ Reads `.obsidian/app.json`, `.obsidian/appearance.json`, `.obsidian/daily-notes.
     }
   ],
   "gitEnabled": true,
+  "gitSync": {
+    "autoSyncEnabled": false,
+    "autoSyncIntervalMinutes": 1440
+  },
   "version": "v0.2.0",
   "repoUrl": "https://github.com/rudyorre/glowink",
   "hotkeys": {
@@ -124,6 +128,7 @@ Authenticated Server-Sent Events (`text/event-stream`) stream delivering real-ti
   - `{"type":"note_deleted","path":"Projects/Old.md"}`
   - `{"type":"note_renamed","from":"Old.md","to":"New.md"}`
   - `{"type":"vault_changed","updated":["..."],"deleted":["..."]}`
+  - `{"type":"git_status"}` (not delivered to restricted scoped tokens)
 - Events for scoped Bearer API tokens are filtered to paths and frontmatter permitted by the token's scope.
 
 ### `GET /api/tree`
@@ -303,6 +308,7 @@ Resolves an Obsidian wikilink/embed target (`Why Plain Text`, `Projects/Architec
 ## Git Sync
 
 ### `GET /api/git/status`
+Lists branch state, pending files that `POST /api/git/sync` will stage (individual untracked files via `-uall`, excluding `.trash/` and `workspace*.json`), and server-side auto-sync runtime status.
 - `200`:
 ```json
 {
@@ -313,9 +319,26 @@ Resolves an Obsidian wikilink/embed target (`Why Plain Text`, `Projects/Architec
   "changed": 2,
   "dirty": true,
   "files": ["M README.md", "?? New Note.md"],
-  "lastCommit": "2026-12-20T12:00:00Z vault backup"
+  "changes": [
+    { "path": "README.md", "status": "modified", "code": "M" },
+    { "path": "New Note.md", "status": "untracked", "code": "??" }
+  ],
+  "lastCommit": "2026-12-20T12:00:00Z vault backup",
+  "autoSync": {
+    "enabled": true,
+    "intervalMinutes": 1440,
+    "lastSyncAt": "2027-01-01T00:00:00Z",
+    "nextSyncAt": "2027-01-02T00:00:00Z"
+  }
 }
 ```
+
+### `PUT /api/git/config`
+Validates and atomically updates `.obsidian/glowink-git.json` (preserving unknown keys and CRLF line endings) and immediately reconfigures the server-side background auto-sync scheduler. When enabled, auto-sync periodically commits (`"glowink: auto-sync"`), pulls `--rebase --autostash`, and pushes whenever local changes or unpushed commits exist.
+- Body: `{ "autoSyncEnabled": true, "autoSyncIntervalMinutes": 1440 }` (`autoSyncIntervalMinutes`: `5`–`10080`, `0` defaults to `1440` / daily)
+- `200`: `{ "gitSync": { "autoSyncEnabled": true, "autoSyncIntervalMinutes": 1440 } }`
+- `400`: invalid interval or git disabled for this vault (`code: "git_disabled"`).
+- `403`: rejected for Bearer API tokens.
 
 ### `POST /api/git/pull`
 Runs `git pull --rebase --autostash` in the vault and refreshes the in-memory index.

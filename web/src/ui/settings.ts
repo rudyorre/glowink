@@ -40,7 +40,18 @@ import {
   type ColorThemeId,
   type ThemeMode,
 } from "../themes";
-import type { DailyNoteConfig, VaultFontConfig } from "../types";
+import type {
+  DailyNoteConfig,
+  GitAutoSyncStatus,
+  GitSyncConfig,
+  VaultFontConfig,
+} from "../types";
+import {
+  AUTO_SYNC_INTERVAL_PRESETS,
+  DEFAULT_AUTO_SYNC_INTERVAL_MINUTES,
+  formatAutoSyncInterval,
+  formatSyncTimestamp,
+} from "./gitChanges";
 import {
   DEFAULT_HOME_ASCII,
   HOME_ASCII_STYLES,
@@ -56,6 +67,7 @@ export interface SettingsSavePayload {
   folder: string;
   format: string;
   template: string;
+  gitSync: GitSyncConfig;
   themeMode: ThemeMode;
   colorTheme: ColorThemeId;
   homeAscii: HomeAsciiStyleId;
@@ -68,6 +80,9 @@ export interface SettingsSavePayload {
 export interface SettingsDialogOptions {
   configs: DailyNoteConfig[];
   activeVault: string;
+  gitEnabled?: boolean;
+  gitSync?: GitSyncConfig;
+  gitAutoSyncStatus?: GitAutoSyncStatus;
   themeMode?: ThemeMode;
   colorTheme?: ColorThemeId;
   homeAscii?: HomeAsciiStyleId;
@@ -691,7 +706,88 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       templateInput,
       previewBox,
     );
-    generalPanel.append(vaultGroup, dailyGroup);
+
+    const initialGitSync: GitSyncConfig = {
+      autoSyncEnabled: Boolean(opts.gitSync?.autoSyncEnabled),
+      autoSyncIntervalMinutes:
+        opts.gitSync?.autoSyncIntervalMinutes && opts.gitSync.autoSyncIntervalMinutes > 0
+          ? opts.gitSync.autoSyncIntervalMinutes
+          : DEFAULT_AUTO_SYNC_INTERVAL_MINUTES,
+    };
+
+    const autoSyncToggle = createToggleRow(
+      "autoSyncEnabled",
+      "Auto-commit & push",
+      "Periodically commits and pushes uncommitted vault edits from the host.",
+      initialGitSync.autoSyncEnabled,
+    );
+
+    const autoSyncIntervalSelect = document.createElement("select");
+    autoSyncIntervalSelect.className = "input";
+    autoSyncIntervalSelect.name = "autoSyncIntervalMinutes";
+
+    const hasPreset = AUTO_SYNC_INTERVAL_PRESETS.some(
+      (p) => p.minutes === initialGitSync.autoSyncIntervalMinutes,
+    );
+    if (!hasPreset) {
+      const customOpt = document.createElement("option");
+      customOpt.value = String(initialGitSync.autoSyncIntervalMinutes);
+      customOpt.textContent = formatAutoSyncInterval(initialGitSync.autoSyncIntervalMinutes);
+      autoSyncIntervalSelect.appendChild(customOpt);
+    }
+    for (const preset of AUTO_SYNC_INTERVAL_PRESETS) {
+      const option = document.createElement("option");
+      option.value = String(preset.minutes);
+      option.textContent = preset.label;
+      autoSyncIntervalSelect.appendChild(option);
+    }
+    autoSyncIntervalSelect.value = String(initialGitSync.autoSyncIntervalMinutes);
+    autoSyncIntervalSelect.disabled = !initialGitSync.autoSyncEnabled;
+
+    if (opts.gitEnabled) {
+      const gitGroup = document.createElement("div");
+      gitGroup.className = "settings-group";
+
+      const gitHeading = document.createElement("div");
+      gitHeading.className = "settings-section-title";
+      gitHeading.textContent = "Git Auto-Sync";
+
+      const intervalLabel = document.createElement("label");
+      intervalLabel.className = "dialog-label";
+      intervalLabel.textContent = "Sync frequency";
+
+      const gitHint = document.createElement("p");
+      gitHint.className = "settings-hint";
+      const statusParts: string[] = [
+        "Saved to .obsidian/glowink-git.json. Skips sync when nothing has changed.",
+      ];
+      if (opts.gitAutoSyncStatus?.lastSyncAt) {
+        statusParts.push(`Last auto-sync: ${formatSyncTimestamp(opts.gitAutoSyncStatus.lastSyncAt)}.`);
+      }
+      if (opts.gitAutoSyncStatus?.enabled && opts.gitAutoSyncStatus.nextSyncAt) {
+        statusParts.push(`Next: ${formatSyncTimestamp(opts.gitAutoSyncStatus.nextSyncAt)}.`);
+      }
+      gitHint.textContent = statusParts.join(" ");
+
+      gitGroup.append(
+        gitHeading,
+        autoSyncToggle.row,
+        intervalLabel,
+        autoSyncIntervalSelect,
+        gitHint,
+      );
+
+      if (opts.gitAutoSyncStatus?.lastError) {
+        const gitErr = document.createElement("p");
+        gitErr.className = "settings-hint settings-git-error";
+        gitErr.textContent = `Last auto-sync error: ${opts.gitAutoSyncStatus.lastError}`;
+        gitGroup.appendChild(gitErr);
+      }
+
+      generalPanel.append(vaultGroup, dailyGroup, gitGroup);
+    } else {
+      generalPanel.append(vaultGroup, dailyGroup);
+    }
     tabPanels.set("general", generalPanel);
 
     // --- Tab 2: Appearance (Color mode + Built-in color themes with live preview) ---
@@ -1372,6 +1468,17 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
         return true;
       }
 
+      if (opts.gitEnabled) {
+        const draftInterval =
+          Number.parseInt(autoSyncIntervalSelect.value, 10) || DEFAULT_AUTO_SYNC_INTERVAL_MINUTES;
+        if (
+          autoSyncToggle.input.checked !== initialGitSync.autoSyncEnabled ||
+          draftInterval !== initialGitSync.autoSyncIntervalMinutes
+        ) {
+          return true;
+        }
+      }
+
       if (draftThemeMode !== initialThemeMode || draftColorTheme !== initialColorTheme) return true;
       if (draftHomeAscii !== initialHomeAscii) return true;
       if (!fontsEqual(draftFonts, getFontsForVault(vaultSelect.value))) return true;
@@ -1418,6 +1525,11 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
     vaultSelect.addEventListener("change", () => loadVaultFields(true));
     pathInput.addEventListener("input", updatePreview);
     templateInput.addEventListener("input", updatePreview);
+    autoSyncToggle.input.addEventListener("change", () => {
+      autoSyncIntervalSelect.disabled = !autoSyncToggle.input.checked;
+      syncSaveButton();
+    });
+    autoSyncIntervalSelect.addEventListener("change", syncSaveButton);
     vimToggle.input.addEventListener("change", syncSaveButton);
     lineNumToggle.input.addEventListener("change", syncSaveButton);
     resetHotkeysBtn.addEventListener("click", syncSaveButton);
@@ -1502,12 +1614,20 @@ export function openSettingsDialog(opts: SettingsDialogOptions): Promise<boolean
       errorEl.classList.add("is-hidden");
 
       const { folder, format } = splitDailyNotePath(pathInput.value);
+      const draftAutoSyncInterval =
+        Number.parseInt(autoSyncIntervalSelect.value, 10) || DEFAULT_AUTO_SYNC_INTERVAL_MINUTES;
       try {
         await opts.onSave({
           activeVault: vaultSelect.value,
           folder,
           format,
           template: templateInput.value.trim(),
+          gitSync: {
+            autoSyncEnabled: opts.gitEnabled ? autoSyncToggle.input.checked : initialGitSync.autoSyncEnabled,
+            autoSyncIntervalMinutes: opts.gitEnabled
+              ? draftAutoSyncInterval
+              : initialGitSync.autoSyncIntervalMinutes,
+          },
           themeMode: draftThemeMode,
           colorTheme: draftColorTheme,
           homeAscii: draftHomeAscii,

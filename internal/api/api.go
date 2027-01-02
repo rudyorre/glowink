@@ -31,6 +31,7 @@ type Server struct {
 	version   string
 	changelog *changelogFetcher
 	events    *eventHub
+	autoSync  *autoSyncRunner
 }
 
 // New constructs a Server implementing docs/API_CONTRACT.md.
@@ -45,6 +46,7 @@ func New(v *vault.Vault, idx *index.Index, authMgr *auth.Manager, gitClient *git
 		changelog: newChangelogFetcher(defaultReleasesAPIURL),
 		events:    newEventHub(idx.SyncIncrementalChanges),
 	}
+	s.autoSync = newAutoSyncRunner(s, v.ReadGitSyncConfig())
 
 	mux := http.NewServeMux()
 
@@ -88,6 +90,7 @@ func New(v *vault.Vault, idx *index.Index, authMgr *auth.Manager, gitClient *git
 
 	// Git Sync
 	mux.HandleFunc("GET /api/git/status", s.handleGitStatus)
+	mux.HandleFunc("PUT /api/git/config", s.handlePutGitConfig)
 	mux.HandleFunc("POST /api/git/pull", s.handleGitPull)
 	mux.HandleFunc("POST /api/git/sync", s.handleGitSync)
 
@@ -114,6 +117,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Close stops active SSE streams and background vault watchers cleanly during shutdown.
 func (s *Server) Close() {
+	if s.autoSync != nil {
+		s.autoSync.close()
+	}
 	if s.events != nil {
 		s.events.close()
 	}
@@ -123,6 +129,13 @@ func (s *Server) Close() {
 func (s *Server) SetEventPollInterval(d time.Duration) {
 	if s.events != nil {
 		s.events.setPollInterval(d)
+	}
+}
+
+// SetAutoSyncIntervalForTest overrides the git auto-sync interval (useful in tests).
+func (s *Server) SetAutoSyncIntervalForTest(d time.Duration) {
+	if s.autoSync != nil {
+		s.autoSync.setIntervalOverride(d)
 	}
 }
 
@@ -164,6 +177,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	gitEnabled := s.git != nil && s.git.Enabled()
 	if scope := auth.ScopeFromContext(r.Context()); scope != nil && scope.IsRestricted() {
 		gitEnabled = false
+		cfg.GitSync = vault.GitSyncConfig{}
 		filteredDaily := make([]vault.DailyNoteConfig, 0, len(cfg.DailyNotes))
 		for _, dn := range cfg.DailyNotes {
 			dailyDir := strings.Trim(path.Join(dn.Vault, dn.Folder), "/")
@@ -995,7 +1009,7 @@ func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.git == nil || !s.git.Enabled() {
-		writeJSON(w, http.StatusOK, git.Status{Enabled: false, Files: []string{}})
+		writeJSON(w, http.StatusOK, git.Status{Enabled: false, Files: []string{}, Changes: []git.FileChange{}})
 		return
 	}
 	st, err := s.git.Status(r.Context())
@@ -1003,7 +1017,39 @@ func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error(), "git_error")
 		return
 	}
+	if s.autoSync != nil {
+		st.AutoSync = s.autoSync.status()
+	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handlePutGitConfig(w http.ResponseWriter, r *http.Request) {
+	if auth.ScopeFromContext(r.Context()) != nil {
+		writeError(w, http.StatusForbidden, "api tokens cannot modify vault settings", "forbidden")
+		return
+	}
+	if s.git == nil || !s.git.Enabled() {
+		writeError(w, http.StatusBadRequest, "git is not enabled for this vault", "git_disabled")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	var req vault.GitSyncConfig
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json body", "bad_request")
+		return
+	}
+	saved, err := s.vault.SaveGitSyncConfig(req)
+	if err != nil {
+		writeVaultError(w, err)
+		return
+	}
+	if s.autoSync != nil {
+		s.autoSync.configure(saved)
+	}
+	s.events.publish(VaultEvent{Type: "git_status"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"gitSync": saved,
+	})
 }
 
 func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
@@ -1020,10 +1066,14 @@ func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error(), "git_error")
 		return
 	}
+	if s.autoSync != nil {
+		s.autoSync.configure(s.vault.ReadGitSyncConfig())
+	}
 	changes, _ := s.index.SyncIncrementalChanges()
 	if !changes.Empty() {
 		s.events.publish(VaultEvent{Type: "vault_changed", Updated: changes.Updated, Deleted: changes.Deleted})
 	}
+	s.events.publish(VaultEvent{Type: "git_status"})
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -1050,10 +1100,15 @@ func (s *Server) handleGitSync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error(), "git_error")
 		return
 	}
+	if s.autoSync != nil {
+		s.autoSync.configure(s.vault.ReadGitSyncConfig())
+		s.autoSync.notifyManualSync()
+	}
 	changes, _ := s.index.SyncIncrementalChanges()
 	if !changes.Empty() {
 		s.events.publish(VaultEvent{Type: "vault_changed", Updated: changes.Updated, Deleted: changes.Deleted})
 	}
+	s.events.publish(VaultEvent{Type: "git_status"})
 	writeJSON(w, http.StatusOK, res)
 }
 
