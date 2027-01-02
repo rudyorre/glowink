@@ -484,7 +484,6 @@ export class VaultApp {
       onDelete: (path, isDir) => void this.promptDelete(path, isDir),
       onDeleteMany: (items) => void this.promptDeleteMany(items),
       onRefresh: () => void this.refreshAll(),
-      onToggleTheme: () => this.toggleTheme(),
       onOpenSettings: () => void this.openSettings(),
       onGitPull: () => this.handleGitPull(),
       onGitSync: () => this.handleGitSync(),
@@ -835,7 +834,6 @@ export class VaultApp {
   private syncToolbarControls(): void {
     this.themeBtn.innerHTML = this.theme === "dark" ? icons.sun : icons.moon;
     this.themeBtn.title = this.theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
-    this.sidebar.setTheme(this.theme);
 
     this.syncHotkeyLabels();
     this.infoBtn.classList.toggle("is-active", this.infoOpen);

@@ -111,7 +111,6 @@ export interface SidebarCallbacks {
   onDelete: (path: string, isDir: boolean) => void;
   onDeleteMany: (items: TreeSelectionItem[]) => void;
   onRefresh: () => void;
-  onToggleTheme: () => void;
   onOpenSettings?: () => void;
   onGitPull: () => Promise<void>;
   onGitSync: () => Promise<void>;
@@ -159,10 +158,8 @@ export class Sidebar {
   private versionLinkEl: HTMLAnchorElement;
   private accountTriggerEl: HTMLButtonElement | null = null;
   private accountMenuEl: HTMLElement | null = null;
-  private accountThemeItemEl: HTMLButtonElement | null = null;
   private accountMenuOpen = false;
   private accountMenuCleanup: (() => void) | null = null;
-  private currentTheme: "light" | "dark" = "light";
 
   constructor(
     private root: HTMLElement,
@@ -559,17 +556,6 @@ export class Sidebar {
     );
   }
 
-  setTheme(theme: "light" | "dark"): void {
-    this.currentTheme = theme;
-    this.syncAccountThemeItem();
-  }
-
-  private syncAccountThemeItem(): void {
-    if (!this.accountThemeItemEl) return;
-    const isDark = this.currentTheme === "dark";
-    this.accountThemeItemEl.innerHTML = `${isDark ? icons.sun : icons.moon}<span>${isDark ? "Light mode" : "Dark mode"}</span>`;
-  }
-
   private closeAccountMenu(restoreFocus = false): void {
     if (this.accountMenuCleanup) {
       this.accountMenuCleanup();
@@ -624,7 +610,6 @@ export class Sidebar {
     this.accountFooterEl.innerHTML = "";
     this.accountTriggerEl = null;
     this.accountMenuEl = null;
-    this.accountThemeItemEl = null;
 
     const isLocal = !auth.authRequired;
     const userName = auth.user?.name?.trim() || "";
@@ -717,12 +702,17 @@ export class Sidebar {
 
     menu.appendChild(header);
 
-    const sep1 = document.createElement("div");
-    sep1.className = "account-menu-sep";
-    sep1.setAttribute("role", "separator");
-    menu.appendChild(sep1);
+    const hasSettings = Boolean(this.cb.onOpenSettings);
+    const hasLogout = !isLocal;
 
-    if (this.cb.onOpenSettings) {
+    if (hasSettings || hasLogout) {
+      const sep1 = document.createElement("div");
+      sep1.className = "account-menu-sep";
+      sep1.setAttribute("role", "separator");
+      menu.appendChild(sep1);
+    }
+
+    if (hasSettings) {
       const settingsItem = document.createElement("button");
       settingsItem.type = "button";
       settingsItem.className = "account-menu-item";
@@ -735,22 +725,13 @@ export class Sidebar {
       menu.appendChild(settingsItem);
     }
 
-    const themeItem = document.createElement("button");
-    themeItem.type = "button";
-    themeItem.className = "account-menu-item account-theme-item";
-    themeItem.setAttribute("role", "menuitem");
-    themeItem.addEventListener("click", () => {
-      this.cb.onToggleTheme();
-      this.closeAccountMenu();
-    });
-    this.accountThemeItemEl = themeItem;
-    this.syncAccountThemeItem();
-    menu.appendChild(themeItem);
-
-    if (!isLocal) {
-      const sep2 = document.createElement("div");
-      sep2.className = "account-menu-sep";
-      sep2.setAttribute("role", "separator");
+    if (hasLogout) {
+      if (hasSettings) {
+        const sep2 = document.createElement("div");
+        sep2.className = "account-menu-sep";
+        sep2.setAttribute("role", "separator");
+        menu.appendChild(sep2);
+      }
 
       const logoutItem = document.createElement("button");
       logoutItem.type = "button";
@@ -761,7 +742,7 @@ export class Sidebar {
         this.closeAccountMenu();
         void this.cb.onLogout();
       });
-      menu.append(sep2, logoutItem);
+      menu.appendChild(logoutItem);
     }
 
     this.accountTriggerEl = trigger;

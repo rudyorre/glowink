@@ -21,7 +21,6 @@ function makeCallbacks(overrides: Partial<SidebarCallbacks> = {}): SidebarCallba
     onDelete: vi.fn(),
     onDeleteMany: vi.fn(),
     onRefresh: vi.fn(),
-    onToggleTheme: vi.fn(),
     onGitPull: vi.fn().mockResolvedValue(undefined),
     onGitSync: vi.fn().mockResolvedValue(undefined),
     onLogout: vi.fn().mockResolvedValue(undefined),
@@ -420,11 +419,10 @@ describe("Sidebar drag-and-drop & multi-select", () => {
 
   it("renders a clean clickable account menu with human-readable session info", () => {
     const onOpenSettings = vi.fn();
-    const onToggleTheme = vi.fn();
     const onLogout = vi.fn().mockResolvedValue(undefined);
     const sidebar = new Sidebar(
       root,
-      makeCallbacks({ onOpenSettings, onToggleTheme, onLogout }),
+      makeCallbacks({ onOpenSettings, onLogout }),
     );
 
     sidebar.setAuthStatus({
@@ -451,15 +449,10 @@ describe("Sidebar drag-and-drop & multi-select", () => {
       "Protected by Cloudflare Access",
     );
 
-    // Theme item reflects current theme and updates dynamically
-    const themeItem = menu.querySelector<HTMLButtonElement>(".account-theme-item")!;
-    expect(themeItem.textContent).toBe("Dark mode");
-    sidebar.setTheme("dark");
-    expect(themeItem.textContent).toBe("Light mode");
-
     // Settings item closes menu and invokes callback
     const items = Array.from(menu.querySelectorAll<HTMLButtonElement>(".account-menu-item"));
-    items.find((el) => el.textContent === "Settings")!.click();
+    expect(items.map((el) => el.textContent)).toEqual(["Settings", "Sign out"]);
+    items[0].click();
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
     expect(menu.classList.contains("is-hidden")).toBe(true);
 
@@ -471,7 +464,7 @@ describe("Sidebar drag-and-drop & multi-select", () => {
 
     // Reopen and click Sign out
     trigger.click();
-    items.find((el) => el.textContent === "Sign out")!.click();
+    items[1].click();
     expect(onLogout).toHaveBeenCalledTimes(1);
     expect(menu.classList.contains("is-hidden")).toBe(true);
 
